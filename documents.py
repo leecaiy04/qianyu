@@ -18,10 +18,13 @@ LIMIT = 100000
 SUPPORTED = TEXT | OFFICE | set(COMMANDS)
 
 
-def available_path(root, row):
+def available_path(root, row, explicit=False):
     path = root / row['path']
     if row['missing'] or root not in path.parents or not path.is_file() or path.resolve() != path:
         raise OSError('文件已移动或不可用，请刷新资料库。')
+    if not explicit and (path.suffix.lower()=='.nextcloud' or (sys.platform=='win32' and
+            path.stat().st_file_attributes & (0x1000 | 0x40000 | 0x400000))):
+        raise OSError('云端占位文件，请先在本机下载。')
     return path
 
 

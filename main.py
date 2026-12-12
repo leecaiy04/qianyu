@@ -11,6 +11,7 @@ from PyQt5.QtCore import Qt
 
 from library import COLORS, TYPES, Library, export_csv, filter_files, scan
 from jobs import Channel
+from sync_ui import Sync
 from documents import available_path, clear_documents, duplicates, extract, index_documents, recognize, search_documents
 from extensions import local_model, publish, windows_menu
 from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, TagEditor, TagTree, button,
@@ -105,6 +106,7 @@ class Window(Ui.QMainWindow):
         layout.addWidget(self.middle, 1)
         layout.addWidget(self.detail)
         self.statusBar().setSizeGripEnabled(False)
+        self.cloud = Sync(self)
         self.statusBar().setStyleSheet('background:#f4f7fa;color:#61778a;font-size:12px;')
         self.keys = []
         for sequence, action in [('Ctrl+O', self.choose), ('F5', self.refresh), ('Ctrl+F', self.search.setFocus),
@@ -323,6 +325,7 @@ class Window(Ui.QMainWindow):
             return
         self.save_note()
         library = Library(folder)
+        self.cloud.reset()
         self.listing.clearSelection()
         self.restore_selection = None
         self.model.reset([], {})
@@ -335,6 +338,7 @@ class Window(Ui.QMainWindow):
         if self.library:
             self.library.db.close()
         self.library = library
+        self.cloud.start(library.option('cloud',{}))
         self.listing.root = library.root
         self.listing.stop_images()
         self.listing.thumbnails.clear()
@@ -423,6 +427,7 @@ class Window(Ui.QMainWindow):
             if rows is not None:
                 self.only_ids = None
                 self.accept_rows(rows)
+                self.cloud.changed()
             self.directories = worker.directories
             if self.library.option('watch',False):
                 self.monitor(True, persist=False)
@@ -569,13 +574,14 @@ class Window(Ui.QMainWindow):
             text = self.note.toPlainText()
             if text != self.note_row['note']:
                 self.library.note(self.note_row['id'], text)
+                self.cloud.changed()
                 self.note_row['note'] = text
                 if self.worker:
                     self.edited.add(self.note_row['id'])
                 self.statusBar().showMessage('备注已保存', 1800)
 
     def safe_path(self, row):
-        return available_path(self.library.root, row)
+        return available_path(self.library.root, row, explicit=True)
 
     def details(self):
         self.save_note()
@@ -747,6 +753,7 @@ class Window(Ui.QMainWindow):
         while dialog.exec_():
             try:
                 saved = self.library.save_tag(*dialog.values(), key=key)
+                self.cloud.changed()
             except (ValueError, sqlite3.IntegrityError) as error:
                 Ui.QMessageBox.warning(dialog, '无法保存', '标签名已存在' if isinstance(error,sqlite3.IntegrityError) else str(error))
                 continue
@@ -783,6 +790,7 @@ class Window(Ui.QMainWindow):
         if not words:
             rules.pop(str(key), None)
             self.library.configure('rules', rules)
+            self.cloud.changed()
             return
         matches = [row for row in self.rows if not row['missing'] and key not in row['tags']
                    and any(word in row['name'].casefold() for word in words)]
@@ -820,6 +828,7 @@ class Window(Ui.QMainWindow):
         elif self.confirm('替换 %d 个标签的名称？\n%s' % (len(changes), sample)):
             try:
                 self.library.rename_tags(changes)
+                self.cloud.changed()
             except sqlite3.IntegrityError:
                 raise ValueError('替换后名称重复，未更改任何标签。')
             self.rebuild()
@@ -854,6 +863,7 @@ class Window(Ui.QMainWindow):
             self.library.assign(ids,add,remove)
         else:
             self.library.star(ids,star)
+        self.cloud.changed()
         if self.worker:
             self.edited.update(ids)
         for row in rows:
@@ -1010,6 +1020,7 @@ class Window(Ui.QMainWindow):
             self.save_note()
             note = (row['note'] + '\n' + text.strip()).strip()
             self.library.note(row['id'], note)
+            self.cloud.changed()
             row['note'] = note
             if self.note_row is row:
                 self.note.setPlainText(note)
@@ -1088,6 +1099,7 @@ class Window(Ui.QMainWindow):
                            options=[combo.currentIndex() for combo in (self.kind,self.days,self.sort,self.logic)],
                            fulltext=self.fulltext)
         self.library.configure('filters', saved)
+        self.cloud.changed()
 
     def apply_filter(self, state):
         self.only_ids = None
@@ -1107,6 +1119,7 @@ class Window(Ui.QMainWindow):
         if accepted:
             del saved[name]
             self.library.configure('filters', saved)
+            self.cloud.changed()
 
     def menu(self):
         menu = Ui.QMenu(self)
@@ -1145,6 +1158,7 @@ class Window(Ui.QMainWindow):
         menu.addAction('导出当前结果为 CSV…', lambda: self.output(True)).setEnabled(idle)
         menu.addAction('备份全库标签和备注…', lambda: self.output(False)).setEnabled(idle)
         menu.addAction('合并 JSON 备份…', self.restore).setEnabled(idle)
+        self.cloud.menu(menu,idle)
         exchange = menu.addMenu('跨设备共享')
         exchange.addAction('发布到共享目录…',self.publish).setEnabled(idle)
         exchange.addAction('合并其他设备快照…',lambda:self.restore(shared=True)).setEnabled(idle)
@@ -1177,7 +1191,7 @@ class Window(Ui.QMainWindow):
 
             self.run_tool('导出', write)
 
-    def metadata(self, title, change):
+    def metadata(self, title, change, cloud=False):
         if self.worker or self.tool_job.current or self.updating:
             self.statusBar().showMessage('请等待当前任务完成', 3500)
             return
@@ -1202,13 +1216,19 @@ class Window(Ui.QMainWindow):
             self.centralWidget().setEnabled(True)
             if error:
                 self.statusBar().showMessage(title + '失败：' + error, 9000)
+                if cloud:
+                    self.cloud.finished(None,error)
                 return
             counts, rows = result
             self.restore_selection = {row['id'] for row in self.selected()}
             self.model.reset([], {})
             self.note_row = None
             self.accept_rows(rows)
-            if counts is not None:
+            if not cloud:
+                self.cloud.changed()
+            if isinstance(counts,str):
+                self.statusBar().showMessage(counts,9000)
+            elif counts is not None:
                 self.statusBar().showMessage('匹配 %d 个文件，跳过 %d 个未匹配路径' % counts, 7000)
             else:
                 self.statusBar().showMessage(title + '完成', 3500)
@@ -1228,6 +1248,7 @@ class Window(Ui.QMainWindow):
     def closeEvent(self, event):
         self.save_note()
         self.closing = True
+        self.cloud.reset()
         self.setEnabled(False)
         self.listing.stop_images()
         for timer in (self.watch_timer,self.preview_timer,self.debounce,self.note_timer):

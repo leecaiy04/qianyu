@@ -1,0 +1,273 @@
+import hashlib
+from pathlib import Path
+import time
+
+from PyQt5 import QtCore as Core, QtWidgets as Ui
+
+from cloud import Folder, Journal, encode, valid_path
+from jobs import Channel
+from library import Library
+from nextcloud import WebDAV, address
+from widgets import button, line
+
+
+class Settings(Ui.QDialog):
+    def __init__(self, parent, config):
+        super().__init__(parent)
+        self.setWindowTitle('Nextcloud · ' + parent.library.root.name)
+        self.setMinimumWidth(440)
+        form = Ui.QFormLayout(self)
+        form.setContentsMargins(20,20,20,20)
+        form.setVerticalSpacing(10)
+        self.mode = Ui.QComboBox()
+        self.mode.addItems(['关闭','本地同步目录','WebDAV 直连'])
+        self.mode.setCurrentIndex(config.get('mode',0))
+        form.addRow('同步方式',self.mode)
+        self.local = Ui.QWidget()
+        self.folder = Ui.QLineEdit(config.get('folder',''))
+        local = Ui.QFormLayout(self.local)
+        local.setContentsMargins(0,0,0,0)
+        local.addRow('元数据目录',line(self.folder,button('folder-open','选择同步目录',self.choose)))
+        form.addRow(self.local)
+        self.native = Ui.QCheckBox('与网页端互通原生标签（其他用户可能可见）')
+        self.native.setChecked(config.get('native',False))
+        form.addRow(self.native)
+        self.web = Ui.QWidget()
+        web = Ui.QFormLayout(self.web)
+        web.setContentsMargins(0,0,0,0)
+        self.server = Ui.QLineEdit(config.get('server',''))
+        self.server.setPlaceholderText('https://cloud.example.com')
+        self.user = Ui.QLineEdit(config.get('user',''))
+        self.password = Ui.QLineEdit()
+        self.password.setEchoMode(Ui.QLineEdit.Password)
+        self.password.setPlaceholderText('仅本次会话使用')
+        self.remote = Ui.QLineEdit(config.get('remote','QianyuSync/'+parent.library.root.name))
+        self.documents = Ui.QLineEdit(config.get('documents',parent.library.root.name))
+        web.addRow('站点地址',self.server)
+        web.addRow('用户 ID',self.user)
+        web.addRow('应用密码',self.password)
+        web.addRow('远程元数据目录',self.remote)
+        web.addRow('远程资料目录',self.documents)
+        form.addRow(self.web)
+        self.rules = Ui.QCheckBox('文件名规则')
+        self.filters = Ui.QCheckBox('常用筛选')
+        self.rules.setChecked(config.get('rules',False))
+        self.filters.setChecked(config.get('filters',False))
+        form.addRow('附加同步',line(self.rules,self.filters,None))
+        form.addRow(line(None,button('x','取消',self.reject,'取消'),button('check','保存',self.accept,'保存',True)))
+        self.mode.currentIndexChanged.connect(self.update_mode)
+        self.native.toggled.connect(self.update_mode)
+        self.update_mode()
+
+    def update_mode(self):
+        mode = self.mode.currentIndex()
+        self.local.setVisible(mode==1)
+        self.native.setVisible(mode!=0)
+        self.web.setVisible(mode==2 or (mode==1 and self.native.isChecked()))
+        self.remote.setEnabled(mode==2)
+        self.documents.setEnabled(self.native.isChecked())
+        self.rules.setEnabled(mode!=0)
+        self.filters.setEnabled(mode!=0)
+        self.adjustSize()
+
+    def choose(self):
+        path = Ui.QFileDialog.getExistingDirectory(self,'选择此库专用的元数据目录',self.folder.text())
+        if path:
+            self.folder.setText(path)
+
+    def values(self):
+        mode = self.mode.currentIndex()
+        config = dict(mode=mode,folder=self.folder.text().strip(),server=self.server.text().strip().rstrip('/'),
+                      user=self.user.text().strip(),remote=self.remote.text().strip().strip('/'),
+                      documents=self.documents.text().strip().strip('/'),native=self.native.isChecked(),
+                      rules=self.rules.isChecked(),filters=self.filters.isChecked())
+        if mode==1 and not Path(config['folder']).is_absolute():
+            raise ValueError('请选择元数据目录。')
+        if mode==2 or (mode and config['native']):
+            address(config)
+        if mode==2 and not valid_path(config['remote']):
+            raise ValueError('请填写专用的远程元数据目录。')
+        if mode and config['native']:
+            if not valid_path(config['documents']):
+                raise ValueError('请填写对应的远程资料目录。')
+            if mode==2 and (config['remote']+'/').startswith(config['documents']+'/'):
+                raise ValueError('元数据目录须位于远程资料目录之外。')
+        scope = [config['folder']] if mode==1 else [config['server'],config['user'],config['remote']]
+        config['space'] = hashlib.sha256(encode(scope)).hexdigest()
+        return config
+
+
+def transfer(root, config, password, dirty, stop):
+    library = Library(root)
+    dav = None
+    try:
+        journal = Journal(library,config)
+        delayed = dirty and journal.prepare()
+        if config['mode']==2:
+            dav = WebDAV(config,password,stop)
+            store = dav
+        else:
+            store = Folder(root,config['folder'])
+        sent,incoming = journal.exchange(store,stop)
+        native = None
+        if config['native'] and password and not incoming:
+            if not dirty:
+                journal.load()
+            dav = dav or WebDAV(config,password,stop)
+            identity = [config['server'],config['user'],config['documents']]
+            previous = journal.native.get('files',{}) if journal.native.get('identity')==identity else {}
+            changes,files = dav.reconcile(library,previous)
+            state = dict(identity=identity,files=files)
+            if changes or state != journal.native:
+                native = changes,state
+        return sent,incoming,native,delayed
+    finally:
+        if dav:
+            dav.close()
+        library.db.close()
+
+
+class Sync:
+    def __init__(self, window):
+        self.window = window
+        self.job = Channel(window)
+        self.timer = Core.QTimer(window,singleShot=True)
+        self.timer.timeout.connect(self.run)
+        self.status = Ui.QLabel()
+        window.statusBar().addPermanentWidget(self.status)
+        self.reset()
+
+    def reset(self):
+        self.timer.stop()
+        self.job.cancel()
+        self.password = ''
+        self.config = {}
+        self.status.clear()
+        self.status.setToolTip('')
+        self.dirty = True
+        self.failures = 0
+        self.paused = False
+
+    def start(self, config, password=''):
+        self.reset()
+        if config.get('mode'):
+            self.password = password
+            self.config = config
+            if not password and config['mode']==2:
+                self.status.setText('Nextcloud · 待登录')
+            else:
+                self.changed()
+
+    def changed(self):
+        if self.config and not self.window.closing:
+            self.dirty = True
+            if not self.paused and (self.config['mode']!=2 or self.password):
+                self.timer.start(3500)
+
+    def settings(self):
+        library = self.window.library
+        old = library.option('cloud',{})
+        dialog = Settings(self.window,old)
+        while dialog.exec_():
+            try:
+                config = dialog.values()
+                password = dialog.password.text()
+                if config['mode']:
+                    if not password and (old.get('server'),old.get('user')) == (config['server'],config['user']):
+                        password = self.password
+                    if (config['mode']==2 or config['native']) and not password:
+                        raise ValueError('请填写应用密码。')
+                    if config['mode']==1:
+                        Folder(library.root,config['folder'])
+                    warning = '同步目录应为当前库专用。相对路径、标签、星标及备注将以明文同步，移除标签也会传播。'
+                    if config['native']:
+                        warning += '\n将创建可见的系统标签，并修改远程资料目录下同路径文件的标签关联。'
+                    if not self.window.confirm(warning+'\n确认保存？'):
+                        continue
+                library.configure('cloud',config)
+                self.start(config,password)
+                break
+            except (ValueError,OSError) as error:
+                Ui.QMessageBox.warning(dialog,'无法保存',str(error))
+        dialog.deleteLater()
+
+    def run(self, manual=False):
+        window, config = self.window,self.config
+        if not config or window.closing:
+            return
+        if manual:
+            self.paused = False
+        elif self.paused:
+            return
+        if manual and (config['mode']==2 or config['native']) and not self.password:
+            self.settings()
+            return
+        if window.worker or window.tool_job.current or self.job.current or Ui.QApplication.activeModalWidget():
+            self.timer.start(3000)
+            return
+        window.save_note()
+        root,password = window.library.root,self.password
+        dirty = self.dirty or manual
+        self.dirty = False
+        self.timer.stop()
+        self.status.setText('Nextcloud · 同步中')
+        self.job.submit(lambda stop:transfer(root,config,password,dirty,stop),self.finished)
+
+    def finished(self, result, error):
+        window, config = self.window,self.config
+        if error:
+            self.failures += 1
+            self.dirty = True
+            self.status.setText('Nextcloud · 待重试')
+            self.status.setToolTip(error)
+            window.statusBar().showMessage('同步未完成：'+error,8000)
+            self.timer.start(min(600000,15000 * 2**min(self.failures,5)))
+            return
+        self.failures = 0
+        sent,incoming,native,delayed = result
+        if (self.dirty or window.worker or window.tool_job.current or Ui.QApplication.activeModalWidget()
+                or window.note_timer.isActive()):
+            self.status.setText('Nextcloud · 待合并')
+            self.changed()
+            return
+        self.timer.start(60000 if config['mode']==1 and not config['native'] else 180000)
+        self.status.setText('原生标签 · 待登录' if config['native'] and not self.password else 'Nextcloud · '+time.strftime('%H:%M'))
+        self.status.setToolTip('发送 %d 批，接收 %d 批' % (sent,len(incoming)))
+        if incoming or native or delayed:
+            def merge(library):
+                count = Journal(library,config).receive(incoming,native)
+                if count:
+                    return '有 %d 条备注冲突，已保留副本，请查看同步历史。' % count
+                return '同步完成 · 发送 %d 批，接收 %d 批' % (sent,len(incoming))
+
+            window.metadata('合并同步记录',merge,cloud=True)
+            if incoming or native:
+                self.timer.start(4000)
+
+    def history(self):
+        library = self.window.library
+        config = library.option('cloud',{})
+        journal = Journal(library,config)
+        choices = {'%s  %s  #%d' % (stamp,label,key):key for key,stamp,label in library.db.execute(
+            'SELECT id,created,label FROM cloud_history WHERE space=? ORDER BY id DESC',(journal.space,))}
+        if not choices:
+            self.window.statusBar().showMessage('本机暂无同步历史',4000)
+            return
+        choice,accepted = Ui.QInputDialog.getItem(self.window,'同步历史','恢复到',list(choices),0,False)
+        if accepted and self.window.confirm('恢复将替换本库元数据，冲突副本仅替换对应备注。变更会同步到其他设备，继续？'):
+            self.window.metadata('恢复同步版本',lambda db:Journal(db,config).restore(choices[choice]))
+
+    def menu(self, menu, idle):
+        actions = menu.addMenu('Nextcloud 同步')
+        actions.addAction('同步设置…',self.settings).setEnabled(idle and not self.job.current)
+        if self.config:
+            actions.addAction('立即同步',lambda:self.run(True)).setEnabled(idle and not self.job.current)
+            actions.addAction('同步历史与恢复…',self.history).setEnabled(idle and not self.job.current)
+            if not self.paused:
+                actions.addAction('暂停同步',self.pause)
+
+    def pause(self):
+        self.paused = True
+        self.timer.stop()
+        self.job.cancel()
+        self.status.setText('Nextcloud · 已暂停')

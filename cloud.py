@@ -1,0 +1,320 @@
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import time
+import uuid
+import zlib
+
+from library import COLORS, TYPES
+
+
+MAX_BYTES = 16 * 1024 * 1024
+FILENAME = re.compile(r'qy1-([0-9]{15})-([a-f0-9]{32})-([a-f0-9]{64})\.json')
+OPTIONAL = {'rule': 'rules', 'filter': 'filters'}
+
+
+def encode(value):
+    return json.dumps(value, ensure_ascii=False, separators=(',', ':'), sort_keys=True).encode('utf8')
+
+
+def unpack(blob):
+    return {tuple(key): value for key, value in json.loads(zlib.decompress(blob))}
+
+
+def pack(data):
+    return zlib.compress(encode(list(data.items())), 1)
+
+
+def valid_path(path):
+    return isinstance(path, str) and '\\' not in path and '\0' not in path and all(
+        part not in ('', '.', '..') for part in path.split('/'))
+
+
+class Folder:
+    def __init__(self, root, folder):
+        self.folder = Path(folder).resolve(strict=True)
+        if self.folder == root or root in self.folder.parents or not self.folder.is_dir():
+            raise ValueError('请选择资料库外的独立同步文件夹。')
+
+    def names(self):
+        return {entry.name for entry in self.folder.iterdir() if FILENAME.fullmatch(entry.name)}
+
+    def read(self, name):
+        path = self.folder / name
+        if path.is_symlink() or not path.is_file() or path.resolve() != path:
+            raise ValueError('同步记录不是普通文件。')
+        with path.open('rb') as source:
+            return source.read(MAX_BYTES + 1)
+
+    def write(self, name, content):
+        temporary = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.folder, prefix='.qy-', delete=False) as output:
+                temporary = Path(output.name)
+                output.write(content)
+                output.flush()
+                os.fsync(output.fileno())
+            os.replace(temporary, self.folder / name)
+        finally:
+            if temporary and temporary.exists():
+                temporary.unlink()
+
+
+def snapshot(library, config):
+    tags = library.tags()
+    names = {key: tag['name'] for key, tag in tags.items()}
+    data = {('tag', name): [tags[key][field] for field in ('category','color','aliases')]
+            for key, name in names.items()}
+    for path, note, star in library.db.execute("SELECT path,note,starred FROM files WHERE note!='' OR starred=1"):
+        if note:
+            data['note', path] = note
+        if star:
+            data['star', path] = True
+    for path, key in library.db.execute('SELECT path,tag FROM links JOIN files ON files.id=links.file'):
+        data['link', path, names[key]] = True
+    if config['rules']:
+        for key, words in library.option('rules', {}).items():
+            data['rule', names[int(key)]] = words
+    if config['filters']:
+        for name, state in library.option('filters', {}).items():
+            data['filter', name] = dict(state, tags=sorted(names[key] for key in state['tags']))
+    return data
+
+
+def enabled(key, config):
+    return key[0] not in OPTIONAL or config[OPTIONAL[key[0]]]
+
+
+def validate(key, value):
+    if not isinstance(key, list) or len(key) not in (2,3) or not all(isinstance(part,str) and part for part in key):
+        return False
+    kind, name = key[:2]
+    if kind not in ('tag','link','star','note','rule','filter') or len(key) != (3 if kind == 'link' else 2):
+        return False
+    if kind in ('link','star','note') and not valid_path(name):
+        return False
+    if value is None:
+        return True
+    if kind == 'tag':
+        return (name == name.strip() and len(name) <= 120 and isinstance(value,list) and len(value)==3
+                and all(isinstance(part,str) for part in value) and value[1] in COLORS)
+    if kind == 'note':
+        return isinstance(value,str) and bool(value)
+    if kind == 'rule':
+        return isinstance(value,list) and all(isinstance(word,str) and word.strip() for word in value)
+    if kind == 'filter':
+        return (isinstance(value,dict) and isinstance(value.get('query'),str) and type(value.get('view')) is int
+                and value['view'] in range(4)
+                and isinstance(value.get('fulltext'),bool) and isinstance(value.get('tags'),list)
+                and all(isinstance(tag,str) for tag in value['tags']) and isinstance(value.get('options'),list)
+                and len(value['options']) == 4 and all(type(number) is int and 0 <= number < limit
+                for number,limit in zip(value['options'],(len(TYPES)+2,4,3,2))))
+    return value is True
+
+
+def decode_batch(name, content):
+    match = FILENAME.fullmatch(name)
+    if not match or len(content)>MAX_BYTES or hashlib.sha256(content).hexdigest() != match[3]:
+        raise ValueError('同步记录不完整或校验失败：' + name)
+    changes = json.loads(content)
+    if not isinstance(changes,list):
+        raise ValueError('同步记录格式错误')
+    for key, value, parent in changes:
+        if not validate(key,value) or not isinstance(parent,str):
+            raise ValueError('同步记录包含无效字段。')
+    return changes
+
+
+def materialize(library, actual, desired, config):
+    db = library.db
+    changed = {key for key in actual.keys() | desired.keys() if actual.get(key) != desired.get(key)}
+    for key in changed:
+        if key[0]=='tag' and key not in desired:
+            found = db.execute('SELECT id FROM tags WHERE name=?',(key[1],)).fetchone()
+            if found:
+                library.remove_tag(found[0])
+    for key in changed:
+        if key[0]=='tag' and key in desired:
+            db.execute('''INSERT INTO tags(name,category,color,aliases) VALUES(?,?,?,?)
+                ON CONFLICT(name) DO UPDATE SET category=excluded.category,color=excluded.color,aliases=excluded.aliases''',
+                       (key[1], *desired[key]))
+    tags = {tag['name']: key for key,tag in library.tags().items()}
+    pending = False
+    for key in changed:
+        kind, path = key[:2]
+        value = desired.get(key)
+        if kind == 'note':
+            pending |= not db.execute('UPDATE files SET note=? WHERE path=?',(value or '',path)).rowcount
+        elif kind == 'star':
+            pending |= not db.execute('UPDATE files SET starred=? WHERE path=?',(int(bool(value)),path)).rowcount
+        elif kind == 'link' and key[2] in tags:
+            if value:
+                pending |= not db.execute('INSERT OR IGNORE INTO links SELECT id,? FROM files WHERE path=?',
+                                          (tags[key[2]],path)).rowcount
+            else:
+                db.execute('DELETE FROM links WHERE file=(SELECT id FROM files WHERE path=?) AND tag=?',
+                           (path,tags[key[2]]))
+    if config['rules']:
+        rules = {str(tags[key[1]]):value for key,value in desired.items() if key[0]=='rule' and key[1] in tags}
+        if library.option('rules',{}) != rules:
+            library.set_option('rules',rules)
+    if config['filters']:
+        filters = {key[1]:dict(value,tags=sorted(tags[name] for name in value['tags']))
+                   for key,value in desired.items() if key[0]=='filter' and all(name in tags for name in value['tags'])}
+        if library.option('filters',{}) != filters:
+            library.set_option('filters',filters)
+    return pending
+
+
+class Journal:
+    def __init__(self, library, config):
+        self.library, self.config = library, config
+        self.db = library.db
+        self.space = config['space']
+        self.db.executescript('''
+            CREATE TABLE IF NOT EXISTS cloud_state(space TEXT PRIMARY KEY, clock INTEGER, items BLOB, baseline BLOB,
+                delayed INTEGER, native TEXT);
+            CREATE TABLE IF NOT EXISTS cloud_log(space TEXT, name TEXT, outbox BLOB, PRIMARY KEY(space,name));
+            CREATE TABLE IF NOT EXISTS cloud_history(id INTEGER PRIMARY KEY, space TEXT, created TEXT,
+                label TEXT, data BLOB);
+        ''')
+        self.device = library.option('cloud_device')
+        if not self.device:
+            self.device = uuid.uuid4().hex
+            library.configure('cloud_device',self.device)
+
+    def load(self):
+        row = self.db.execute('SELECT * FROM cloud_state WHERE space=?',(self.space,)).fetchone()
+        if row:
+            self.clock, self.items, self.base = row['clock'], unpack(row['items']), unpack(row['baseline'])
+            self.delayed, self.native = row['delayed'], json.loads(row['native'])
+        else:
+            self.clock, self.items, self.base, self.delayed, self.native = 0, {}, {}, False, {}
+
+    def save(self):
+        self.db.execute('INSERT OR REPLACE INTO cloud_state VALUES(?,?,?,?,?,?)',
+                        (self.space,self.clock,pack(self.items),pack(self.base),self.delayed,json.dumps(self.native)))
+
+    def history(self, label, data):
+        self.db.execute('INSERT INTO cloud_history(space,created,label,data) VALUES(?,?,?,?)',
+                        (self.space,time.strftime('%Y-%m-%d %H:%M:%S'),label,pack(data)))
+        self.db.execute('''DELETE FROM cloud_history WHERE space=? AND id NOT IN
+            (SELECT id FROM cloud_history WHERE space=? ORDER BY id DESC LIMIT 30)''',(self.space,self.space))
+
+    def capture(self):
+        actual = snapshot(self.library,self.config)
+        changes = [[list(key),actual.get(key),self.items.get(key,[''])[0]]
+                   for key in sorted(actual.keys() | self.base.keys())
+                   if enabled(key,self.config) and self.base.get(key) != actual.get(key)]
+        if not changes:
+            return False
+        content = encode(changes)
+        if len(content)>MAX_BYTES or not all(validate(key,value) for key,value,parent in changes):
+            raise ValueError('本次变更超过 16 MiB 或含跨平台不兼容的路径、标签。')
+        self.clock += 1
+        name = 'qy1-%015d-%s-%s.json' % (self.clock,self.device,hashlib.sha256(content).hexdigest())
+        if self.clock > 1:
+            self.history('本机变更前 · %d 项' % len(changes), self.base)
+        else:
+            self.history('首次同步 · %d 项' % len(changes), actual)
+        for key,value,parent in changes:
+            self.items[tuple(key)] = [name,value]
+        self.base = {**{key:value for key,value in self.base.items() if not enabled(key,self.config)}, **actual}
+        self.db.execute('INSERT INTO cloud_log VALUES(?,?,?)',(self.space,name,content))
+        return True
+
+    def prepare(self):
+        with self.db:
+            self.db.execute('BEGIN')
+            self.load()
+            if self.capture():
+                self.save()
+        return self.delayed or any(key[0] in OPTIONAL and enabled(key,self.config) and
+                                   self.base.get(key) != pair[1] for key,pair in self.items.items())
+
+    def exchange(self, store, stop):
+        names = store.names()
+        seen = set()
+        sent = 0
+        for name, content in self.db.execute('SELECT name,outbox FROM cloud_log WHERE space=?',(self.space,)).fetchall():
+            if stop():
+                raise InterruptedError('已暂停同步')
+            seen.add(name)
+            if content is not None:
+                if name not in names:
+                    store.write(name,content)
+                else:
+                    decode_batch(name,store.read(name))
+                with self.db:
+                    self.db.execute('UPDATE cloud_log SET outbox=NULL WHERE space=? AND name=?',(self.space,name))
+                sent += 1
+        incoming = []
+        size = 0
+        for name in sorted(names - seen):
+            if stop():
+                raise InterruptedError('已暂停同步')
+            content = store.read(name)
+            incoming.append((name,decode_batch(name,content)))
+            size += len(content)
+            if size >= MAX_BYTES or len(incoming) >= 100:
+                break
+        return sent,incoming
+
+    def receive(self, incoming, native=None):
+        with self.db:
+            self.db.execute('BEGIN')
+            self.load()
+            self.capture()
+            conflicts = {}
+            for name, changes in incoming:
+                if not self.db.execute('INSERT OR IGNORE INTO cloud_log VALUES(?,?,NULL)',(self.space,name)).rowcount:
+                    continue
+                self.clock = max(self.clock, int(FILENAME.fullmatch(name)[1]))
+                for raw,value,parent in changes:
+                    key = tuple(raw)
+                    stamp, old = self.items.get(key, ('',None))
+                    if key[0]=='note' and stamp and stamp != parent and old != value:
+                        conflicts[key] = old if stamp < name else value
+                    if stamp < name:
+                        self.items[key] = [name,value]
+            actual = snapshot(self.library,self.config)
+            desired = {key:pair[1] for key,pair in self.items.items() if pair[1] is not None and enabled(key,self.config)}
+            if native:
+                changes, self.native = native
+                for path, tag, add in changes:
+                    key = ('link',path,tag)
+                    if add:
+                        desired.setdefault(('tag',tag),['','blue',''])
+                        desired[key] = True
+                    else:
+                        desired.pop(key,None)
+            if actual != desired:
+                self.history('接收变更前 · %d 批' % len(incoming),actual)
+            if conflicts:
+                self.history('备注冲突 · %d 项' % len(conflicts),conflicts)
+            self.delayed = materialize(self.library,actual,desired,self.config)
+            after = snapshot(self.library,self.config)
+            if native:
+                self.base = actual
+                self.capture()
+            self.base = {**{key:value for key,value in self.base.items() if not enabled(key,self.config)}, **after}
+            self.save()
+        return len(conflicts)
+
+    def restore(self, version):
+        with self.db:
+            self.db.execute('BEGIN')
+            row = self.db.execute('SELECT label,data FROM cloud_history WHERE id=? AND space=?',
+                                  (version,self.space)).fetchone()
+            if not row:
+                raise ValueError('该版本已过期。')
+            actual = snapshot(self.library,self.config)
+            desired = unpack(row['data'])
+            if row['label'].startswith('备注冲突'):
+                desired = {**actual, **desired}
+                desired = {key:value for key,value in desired.items() if value is not None}
+            self.history('恢复前备份',actual)
+            materialize(self.library,actual,desired,self.config)
