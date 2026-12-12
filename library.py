@@ -26,13 +26,15 @@ def data_dir():
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qianyu"
 
 
-def scan(root, cancelled=lambda: False, progress=lambda count: None):
+def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None):
     entries = {}
     folders = [root]
     excluded = data_dir().resolve()
     errors = []
     while folders:
         folder = folders.pop()
+        if directories is not None and len(directories) < 257:
+            directories.append(str(folder))
         try:
             with os.scandir(str(folder)) as listing:
                 for item in listing:
@@ -81,10 +83,15 @@ class Library:
         home = data_dir()
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
-        self.db = sqlite3.connect(str(home / (digest + ".sqlite3")))
+        self.database = home / (digest + '.sqlite3')
+        self.db = sqlite3.connect(str(self.database), timeout=0.25)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
             PRAGMA foreign_keys = ON;
+            PRAGMA journal_mode = WAL;
+            CREATE TABLE IF NOT EXISTS preferences (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS documents (file INTEGER PRIMARY KEY REFERENCES files ON DELETE CASCADE,
+                body TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS files (
                 id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, dev TEXT, inode TEXT,
                 size INTEGER, modified INTEGER, missing INTEGER DEFAULT 0,
@@ -98,23 +105,93 @@ class Library:
             CREATE INDEX IF NOT EXISTS by_tag ON links(tag);
         """)
 
-    def sync(self, entries):
-        old = {row[0]: tuple(row[1:]) for row in self.db.execute(
-            'SELECT path,dev,inode,size,modified FROM files')}
-        before, after = singletons(old), singletons(entries)
-        moves = []
-        for key, name in after.items():
-            prior = before.get(key)
-            if prior and name and key[1] != '0' and prior not in entries and name not in old:
-                moves.append((name, prior))
+    def option(self, name, default=None):
+        row = self.db.execute('SELECT value FROM preferences WHERE name=?', (name,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    def configure(self, name, value):
         with self.db:
-            self.db.executemany('UPDATE files SET path=? WHERE path=?', moves)
-            self.db.execute('UPDATE files SET missing=1 WHERE missing=0')
+            self.set_option(name, value)
+
+    def set_option(self, name, value):
+        self.db.execute('INSERT OR REPLACE INTO preferences VALUES(?,?)', (name,json.dumps(value)))
+
+    def sync(self, entries):
+        old, missing = {}, set()
+        for path, dev, inode, size, modified, lost in self.db.execute(
+                'SELECT path,dev,inode,size,modified,missing FROM files'):
+            old[path] = (dev, inode, size, modified)
+            if lost:
+                missing.add(path)
+        gone = old.keys() - entries.keys() - missing
+        changed = {path for path, key in entries.items() if path in missing or old.get(path) != key}
+        if not gone and not changed:
+            return 0
+        moves = []
+        if (gone or missing) and changed:
+            before, after = singletons(old), singletons(entries)
+            for name in changed:
+                key = entries[name]
+                prior = before.get(key)
+                if prior and key[1] != '0' and prior not in entries and name not in old and after[key]:
+                    moves.append((name, prior))
+                    gone.discard(prior)
+        with self.db:
+            self.db.executemany('UPDATE files SET path=?,missing=0 WHERE path=?', moves)
+            self.db.executemany('UPDATE files SET missing=1 WHERE path=?', ((path,) for path in gone))
+            self.db.executemany('DELETE FROM documents WHERE file=(SELECT id FROM files WHERE path=?)',
+                                ((path,) for path in changed if path in old))
             self.db.executemany('''INSERT INTO files(path,dev,inode,size,modified) VALUES(?,?,?,?,?)
                 ON CONFLICT(path) DO UPDATE SET dev=excluded.dev,inode=excluded.inode,
                 size=excluded.size,modified=excluded.modified,missing=0''',
-                                ((name, *key) for name, key in entries.items()))
+                                ((name, *entries[name]) for name in changed))
+            rules = self.option('rules', {})
+            if rules:
+                self.apply_rules(rules, changed)
         return len(moves)
+
+    def apply_rules(self, rules, paths):
+        pairs = [(word.casefold(), int(key)) for key, words in rules.items() for word in words]
+        def matches():
+            for path in paths:
+                filename = path.rsplit('/', 1)[-1].casefold()
+                for word, key in pairs:
+                    if word and word in filename:
+                        yield key, path
+        self.db.executemany('INSERT OR IGNORE INTO links SELECT id,? FROM files WHERE path=? AND missing=0', matches())
+
+    def relink(self, source, path):
+        target = self.db.execute('SELECT id FROM files WHERE path=? AND missing=0', (path,)).fetchone()
+        if not target:
+            raise ValueError('请先将目标文件放入当前资料库并刷新。')
+        with self.db:
+            row = self.db.execute('SELECT note,starred FROM files WHERE id=? AND missing=1', (source,)).fetchone()
+            if not row:
+                raise ValueError('原文件已恢复，请重新检查。')
+            self.db.execute('INSERT OR IGNORE INTO links SELECT ?,tag FROM links WHERE file=?',(target[0], source))
+            self.db.execute('''UPDATE files SET starred=max(starred,?),note=CASE WHEN note='' THEN ?
+                WHEN ?='' OR note=? THEN note ELSE note||char(10)||? END WHERE id=?''',
+                            (row['starred'], row['note'], row['note'], row['note'], row['note'], target[0]))
+            self.db.execute('DELETE FROM files WHERE id=?', (source,))
+
+    def merge_tags(self, source, target):
+        tags = self.tags()
+        if source == target or source not in tags or target not in tags:
+            raise ValueError('请选择两个不同的标签。')
+        aliases = [tags[target]['aliases'], tags[source]['name'], tags[source]['aliases']]
+        with self.db:
+            self.db.execute('INSERT OR IGNORE INTO links SELECT file,? FROM links WHERE tag=?',(target,source))
+            self.db.execute('UPDATE tags SET aliases=? WHERE id=?',('，'.join(filter(None, aliases)),target))
+            self.remove_tag(source, target)
+
+    def rename_tags(self, updates):
+        with self.db:
+            for key in updates:
+                self.db.execute('UPDATE tags SET name=hex(randomblob(24)) WHERE id=?', (key,))
+            for key, name in updates.items():
+                if not name.strip() or len(name) > 120:
+                    raise ValueError('名称为空或超过 120 字。')
+                self.db.execute('UPDATE tags SET name=? WHERE id=?', (name.strip(), key))
 
     def tags(self):
         return {row['id']: dict(row) for row in self.db.execute(
@@ -123,9 +200,9 @@ class Library:
     def files(self):
         rows = {}
         for row in self.db.execute('SELECT * FROM files ORDER BY modified DESC,path'):
-            path = Path(row['path'])
-            rows[row['id']] = dict(row, tags=set(), name=path.name,
-                                   kind=EXTENSIONS.get(path.suffix[1:].lower(), '其他'))
+            name = row['path'].rsplit('/', 1)[-1]
+            rows[row['id']] = dict(row, tags=set(), name=name,
+                                   kind=EXTENSIONS.get(name.rpartition('.')[2].lower() if '.' in name else '', '其他'))
         for item, tag in self.db.execute('SELECT file,tag FROM links'):
             rows[item]['tags'].add(tag)
         return list(rows.values())
@@ -144,7 +221,23 @@ class Library:
 
     def delete_tag(self, key):
         with self.db:
-            self.db.execute('DELETE FROM tags WHERE id=?', (key,))
+            self.remove_tag(key)
+
+    def remove_tag(self, key, target=None):
+        rules = self.option('rules', {})
+        words = rules.pop(str(key), [])
+        if words and target is not None:
+            rules[str(target)] = sorted(set(words + rules.get(str(target), [])))
+        self.set_option('rules', rules)
+        saved = self.option('filters', {})
+        for name, state in list(saved.items()):
+            if key in state['tags']:
+                if target is None:
+                    del saved[name]
+                else:
+                    state['tags'] = sorted((set(state['tags']) - {key}) | {target})
+        self.set_option('filters', saved)
+        self.db.execute('DELETE FROM tags WHERE id=?', (key,))
 
     def assign(self, ids, add=(), remove=()):
         with self.db:
@@ -248,12 +341,15 @@ class Library:
         return self.merge(tags.values(), files)
 
 
-def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0):
+def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0,
+                 hits=None, stop=lambda:False):
     selected = selected or set()
     words = query.casefold().split()
     since = (time.time() - days * 86400) * 1e9
     names = {key: (tag['name'] + ' ' + tag['aliases']).casefold() for key, tag in tags.items()}
-    for row in rows:
+    for number, row in enumerate(rows):
+        if number % 256 == 0 and stop():
+            return
         keys = row['tags']
         if bool(row['missing']) != (view == 3):
             continue
@@ -263,9 +359,10 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
             continue
         if selected and not (selected <= keys if match_all else selected & keys):
             continue
-        if words:
+        remaining = hits.get(row['id'],words) if hits else words
+        if remaining:
             text = ' '.join([row['path'].casefold(), row['note'].casefold(), *(names[key] for key in keys)])
-            if not all(word in text for word in words):
+            if not all(word in text for word in remaining):
                 continue
         yield row
 

@@ -31,8 +31,8 @@ jobs:
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"
           test -x "$RUNNER_TEMP/package/usr/bin/qianyu"
-          python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets}.py
-          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/main.py
+          python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions}.py
+          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions}.py
           cd dist
           sha256sum *.deb *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -65,6 +65,7 @@ jobs:
           import os, tempfile
           from pathlib import Path
           from library import Library, scan
+          from documents import index_documents, search_documents
           from main import needs_confirmation
           with tempfile.TemporaryDirectory() as folder:
               root = Path(folder)
@@ -73,10 +74,12 @@ jobs:
               for name in ['原件', '副本']:
                   path = root / name / relative
                   path.parent.mkdir(parents=True)
-                  path.touch()
+                  path.write_text('项目预算', encoding='utf8')
                   assert not needs_confirmation(path) and needs_confirmation(path.with_suffix('.exe'))
                   library = Library(root / name)
                   library.sync(scan(library.root))
+                  index_documents(library.root, library.database, lambda: False, print)
+                  assert search_documents(library.database, ['预算'], lambda: False)
                   if name == '原件':
                       assert library.import_taglyst() == (1, 0)
                       library.note(library.files()[0]['id'], '样例')

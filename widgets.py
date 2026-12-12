@@ -1,14 +1,15 @@
+from collections import OrderedDict
 from functools import lru_cache
 from pathlib import Path
 from datetime import datetime
-import zipfile
-from xml.etree import ElementTree
 
 from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui
 from PyQt5.QtCore import Qt
 from PyQt5.QtSvg import QSvgRenderer
 
 from library import COLORS
+from documents import available_path, extract
+from jobs import Channel
 
 BASE = Path(__file__).resolve().parent
 ACCENT = '#007d70'
@@ -17,7 +18,10 @@ INK = '#223347'
 STYLE = '''
 QWidget { color:#233449; font-size:14px; }
 QMainWindow, QDialog, #middle, #detail, QScrollArea, QAbstractItemView {background:white;}
-#rail, #rail QListWidget { background:#f4f7fa; }
+#rail, #rail QListWidget, #rail QTreeWidget { background:#f4f7fa; }
+QTreeWidget {border:none;outline:none;}
+QTreeWidget::item {height:31px;}
+QTreeWidget::item:selected {background:#d9efeb;color:#006c60;}
 #rail { border-right:1px solid #e4eaf0; }
 #detail { border-left:1px solid #e4eaf0; }
 QLineEdit, QPlainTextEdit, QComboBox { padding:6px 9px; background:white;
@@ -117,11 +121,150 @@ def file_size(size):
         size /= 1024
 
 
+class FileList(Ui.QListView):
+    def __init__(self):
+        super().__init__()
+        self.thumbnails = OrderedDict()
+        self.requested = {}
+        self.loader = Channel(self)
+        self.delay = Core.QTimer(self, singleShot=True, interval=110)
+        self.delay.timeout.connect(self.load_images)
+        self.verticalScrollBar().valueChanged.connect(self.stop_images)
+
+    def stop_images(self):
+        self.delay.stop()
+        self.loader.cancel()
+        self.requested.clear()
+
+    def grid(self, enabled):
+        self.stop_images()
+        self.setViewMode(self.IconMode if enabled else self.ListMode)
+        self.setMovement(self.Static)
+        self.setResizeMode(self.Adjust)
+        self.setDragEnabled(True)
+        self.setGridSize(Core.QSize(154,142) if enabled else Core.QSize())
+        if not enabled:
+            self.thumbnails.clear()
+        self.doItemsLayout()
+
+    def thumbnail(self, row):
+        key = row['path'], row['modified'], row['size']
+        if key in self.thumbnails:
+            self.thumbnails.move_to_end(key)
+            return self.thumbnails[key]
+        self.requested[key] = row
+        if not self.delay.isActive():
+            self.delay.start()
+
+    def load_images(self):
+        if not self.requested:
+            return
+        root = self.root
+        batch, self.requested = dict(list(self.requested.items())[:96]), {}
+
+        def load(stop):
+            results = {}
+            for key, row in batch.items():
+                if stop():
+                    break
+                try:
+                    results[key] = preview(available_path(root,row),row,128,90)
+                except OSError:
+                    results[key] = None
+            return results
+
+        def loaded(results, error):
+            if error:
+                return
+            for key, image in results.items():
+                self.thumbnails[key] = Gui.QPixmap.fromImage(image) if image else None
+                if len(self.thumbnails) > 96:
+                    self.thumbnails.popitem(last=False)
+            self.viewport().update()
+
+        self.loader.submit(load,loaded)
+
+    def startDrag(self, actions):
+        drag = Gui.QDrag(self)
+        data = Core.QMimeData()
+        data.setData('application/x-qianyu-files',b'local')
+        drag.setMimeData(data)
+        drag.setPixmap(icon('files', ACCENT).pixmap(30,30))
+        drag.exec_(Qt.CopyAction)
+
+
+class TagTree(Ui.QTreeWidget):
+    dropped = Core.pyqtSignal(int, object)
+
+    def __init__(self):
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setIndentation(13)
+        self.setUniformRowHeights(True)
+        self.setAcceptDrops(True)
+        self.setDragDropMode(Ui.QAbstractItemView.DropOnly)
+        self.nodes = {}
+        self.groups = {}
+
+    def fill(self, tags, counts, filters, needle):
+        collapsed = {path for path, item in self.groups.items() if not item.isExpanded()}
+        scroll = self.verticalScrollBar().value()
+        self.setUpdatesEnabled(False)
+        self.clear()
+        self.groups, self.nodes = {}, {}
+        for key, tag in tags.items():
+            if needle not in ' '.join([tag['category'],tag['name'],tag['aliases']]).casefold():
+                continue
+            parent = self.invisibleRootItem()
+            path = ()
+            for part in (tag['category'] or '未分组').split('/'):
+                path += (part.strip(),)
+                if path not in self.groups:
+                    group = Ui.QTreeWidgetItem(parent, [part.strip()])
+                    group.setFlags(Qt.ItemIsEnabled)
+                    group.setForeground(0, Gui.QColor(MUTED))
+                    group.setExpanded(bool(needle) or path not in collapsed)
+                    self.groups[path] = group
+                parent = self.groups[path]
+            item = Ui.QTreeWidgetItem(parent)
+            self.nodes[key] = item
+            item.setIcon(0, icon('tag', COLORS[tag['color']]))
+            item.setText(0, '%s    %d' % (tag['name'],counts[key]))
+            item.setToolTip(0, tag['name'] + '\n' + tag['aliases'])
+            item.setData(0, Qt.UserRole, key)
+            item.setSelected(key in filters)
+        self.setUpdatesEnabled(True)
+        self.verticalScrollBar().setValue(scroll)
+
+    def dragEnterEvent(self, event):
+        if isinstance(event.source(), FileList) or event.mimeData().hasUrls():
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+
+    def dragMoveEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item and item.data(0,Qt.UserRole):
+            event.setDropAction(Qt.CopyAction)
+            event.accept()
+        else:
+            event.ignore()
+
+    def dropEvent(self, event):
+        item = self.itemAt(event.pos())
+        if item and item.data(0,Qt.UserRole):
+            paths = [url.toLocalFile() for url in event.mimeData().urls() if url.isLocalFile()]
+            if paths or isinstance(event.source(), FileList):
+                event.setDropAction(Qt.CopyAction)
+                event.accept()
+                self.dropped.emit(item.data(0,Qt.UserRole), paths)
+
+
 class Files(Core.QAbstractListModel):
     def __init__(self):
         super().__init__()
         self.rows = []
         self.tags = {}
+        self.groups = {}
 
     def reset(self, rows, tags):
         self.beginResetModel()
@@ -130,6 +273,9 @@ class Files(Core.QAbstractListModel):
 
     def rowCount(self, parent=Core.QModelIndex()):
         return 0 if parent.isValid() else len(self.rows)
+
+    def flags(self, index):
+        return super().flags(index) | Qt.ItemIsDragEnabled
 
     def data(self, index, role=Qt.DisplayRole):
         if index.isValid():
@@ -143,6 +289,8 @@ class Files(Core.QAbstractListModel):
 
 class FilePainter(Ui.QStyledItemDelegate):
     def sizeHint(self, option, index):
+        if self.parent().viewMode() == Ui.QListView.IconMode:
+            return Core.QSize(150,138)
         return Core.QSize(100, 66)
 
     def paint(self, painter, option, index):
@@ -153,6 +301,23 @@ class FilePainter(Ui.QStyledItemDelegate):
         painter.setRenderHint(Gui.QPainter.Antialiasing)
         model = index.model()
         row = model.rows[index.row()]
+        if self.parent().viewMode() == Ui.QListView.IconMode:
+            if option.state & Ui.QStyle.State_Selected:
+                painter.fillRect(0,0,width,area.height(),Gui.QColor('#e7f5f2'))
+            elif option.state & Ui.QStyle.State_MouseOver:
+                painter.fillRect(0,0,width,area.height(),Gui.QColor('#f7f9fb'))
+            image = self.parent().thumbnail(row) if row['kind']=='图片' and not row['missing'] else None
+            if image:
+                painter.drawPixmap((width-image.width())//2, (100-image.height())//2, image)
+            else:
+                icon(*file_symbol(row)).paint(painter,(width-40)//2,28,40,40)
+            if row['starred']:
+                icon('star','#df9418',True).paint(painter,width-21,5,16,16)
+            painter.setPen(Gui.QColor(INK))
+            title = painter.fontMetrics().elidedText(row['name'],Qt.ElideMiddle,width-8)
+            painter.drawText(Core.QRect(4,101,width-8,24),Qt.AlignCenter,title)
+            painter.restore()
+            return
         if option.state & Ui.QStyle.State_Selected:
             painter.fillRect(0, 0, width, 66, Gui.QColor('#e7f5f2'))
             painter.fillRect(0, 0, 3, 66, Gui.QColor(ACCENT))
@@ -174,7 +339,8 @@ class FilePainter(Ui.QStyledItemDelegate):
         start = int(edge * .63) if width > 420 else edge
         text(row['name'], 48, 11, start - 57, INK, 14)
         parent = str(Path(row['path']).parent)
-        text((parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),
+        prefix = '第 %d 组 · ' % model.groups[row['id']] if model.groups else ''
+        text(prefix + (parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),
              48, 33, start - 57, MUTED)
         keys = sorted(row['tags'])
         for position, key in enumerate(keys):
@@ -203,33 +369,17 @@ class FilePainter(Ui.QStyledItemDelegate):
         painter.restore()
 
 
-def preview(path, row, width):
+def preview(path, row, width, height=176):
     if row['kind'] == '图片' and path.suffix.lower() in ('.jpg','.jpeg','.bmp','.png','.gif','.webp'):
         reader = Gui.QImageReader(str(path))
         size = reader.size()
         if size.isValid() and 0 < size.width() * size.height() <= 30000000:
             reader.setAutoTransform(True)
-            reader.setScaledSize(size.scaled(width, 176, Qt.KeepAspectRatio))
+            reader.setScaledSize(size.scaled(width, height, Qt.KeepAspectRatio))
             image = reader.read()
             if not image.isNull():
-                return Gui.QPixmap.fromImage(image)
-    if path.suffix.lower() in ('.txt','.md','.log','.csv','.json','.yaml','.ini','.py','.xml','.rst','.sql','.html'):
-        with path.open('rb') as source:
-            sample = source.read(8192)
-        try:
-            return sample.decode('utf-8-sig')
-        except UnicodeError:
-            return sample.decode('gb18030', errors='replace')
-    if path.suffix.lower() in ('.docx', '.odt', '.xlsx') and row['size'] < 24000000:
-        entry = {'.docx':'word/document.xml', '.odt':'content.xml', '.xlsx':'xl/sharedStrings.xml'}[path.suffix.lower()]
-        with zipfile.ZipFile(path) as archive:
-            if archive.getinfo(entry).file_size < 3000000:
-                data = archive.read(entry)
-                if b'<!' not in data and b'\0' not in data:
-                    root = ElementTree.fromstring(data)
-                    return '\n'.join(''.join(node.itertext()) for node in root.iter()
-                                     if node.tag.endswith(('}p','}si')))[:8192]
-    return None
+                return image
+    return None if row['kind'] == '图片' else extract(path, 8192) or None
 
 
 class TagEditor(Ui.QDialog):
@@ -244,6 +394,7 @@ class TagEditor(Ui.QDialog):
         self.name.setMaxLength(120)
         self.group = Ui.QComboBox()
         self.group.setEditable(True)
+        self.group.lineEdit().setPlaceholderText('例如：工作/公文/年度')
         self.group.addItems(sorted({tag['category'] for tag in parent.tags.values()}))
         self.group.setEditText(selected.get('category',''))
         self.aliases = Ui.QLineEdit(selected.get('aliases',''))
