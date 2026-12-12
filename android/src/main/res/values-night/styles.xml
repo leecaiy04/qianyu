@@ -1,0 +1,7 @@
+<resources>
+    <style name="Qianyu" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">#84e1ca</item>
+        <item name="android:windowBackground">#202326</item>
+        <item name="android:colorPrimary">#84e1ca</item>
+    </style>
+</resources>

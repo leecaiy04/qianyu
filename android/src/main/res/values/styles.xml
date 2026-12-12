@@ -1,0 +1,9 @@
+<resources>
+    <style name="Qianyu" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:colorAccent">#007d70</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowBackground">#ffffff</item>
+        <item name="android:statusBarColor">#ffffff</item>
+        <item name="android:colorPrimary">#007d70</item>
+    </style>
+</resources>

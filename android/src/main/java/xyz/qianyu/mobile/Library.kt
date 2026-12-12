@@ -1,0 +1,136 @@
+package xyz.qianyu.mobile
+
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.UUID
+
+fun ByteArray.digest() = MessageDigest.getInstance("SHA-256").digest(this)
+    .joinToString("") { "%02x".format(it) }
+
+fun valid(path: String) = path.none { it == '\\' || it == '\u0000' } &&
+    path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
+
+val batchName = Regex("qy1-[0-9]{15}-[a-f0-9]{32}-[a-f0-9]{64}\\.json")
+data class Entry(val path: String, val uri: String = "", val tags: Set<String> = emptySet(),
+                 val note: String = "", val star: Boolean = false)
+
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 1) {
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
+        db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
+        db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
+        db.execSQL("CREATE TABLE device(id TEXT)")
+        db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
+    }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+
+    private fun transaction(work: (SQLiteDatabase) -> Unit) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            work(db)
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
+    fun index(entries: Sequence<Entry>, replace: Boolean) = transaction { db ->
+        if (replace) db.execSQL("DELETE FROM files")
+        entries.forEach { db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?)", arrayOf(it.path,it.uri)) }
+    }
+
+    private fun scalar(sql: String, vararg args: String) = readableDatabase.rawQuery(sql,args).use {
+        if (it.moveToFirst()) it.getString(0) else null
+    }
+    fun pending() = scalar("SELECT count(*) FROM log WHERE body IS NOT NULL")!!.toInt()
+    fun known(name: String) = scalar("SELECT name FROM log WHERE name=?",name) != null
+    fun flush(send: (String,ByteArray) -> Unit) {
+        while (true) {
+            val (name,body) = readableDatabase.rawQuery("SELECT name,body FROM log WHERE body IS NOT NULL ORDER BY name LIMIT 1",null).use {
+                if (!it.moveToFirst()) return
+                it.getString(0) to it.getBlob(1)
+            }
+            send(name,body)
+            writableDatabase.execSQL("UPDATE log SET body=NULL WHERE name=?",arrayOf(name))
+        }
+    }
+
+    fun search(query: String, starred: Boolean, offset: Int): List<Entry> {
+        val args = mutableListOf<String>()
+        val where = StringBuilder("1")
+        if (starred) where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='star' AND value IS NOT NULL)")
+        for (word in query.split(' ').filter { it.isNotBlank() }.take(12)) {
+            where.append(" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state WHERE path=f.path AND value IS NOT NULL AND (instr(lower(tag),lower(?)) OR (kind='note' AND instr(lower(value),lower(?))))) )")
+            args.addAll(listOf(word,word,word))
+        }
+        val results = mutableListOf<Entry>()
+        val sql = """SELECT f.path,f.uri,s.kind,s.tag,s.value FROM
+            (SELECT * FROM files f WHERE $where ORDER BY path LIMIT 101 OFFSET ?) f
+            LEFT JOIN state s ON s.path=f.path AND s.value IS NOT NULL ORDER BY f.path"""
+        readableDatabase.rawQuery(sql,(args + offset.toString()).toTypedArray()).use { rows ->
+            while (rows.moveToNext()) {
+                val path = rows.getString(0)
+                if (results.lastOrNull()?.path != path) results.add(Entry(path,rows.getString(1)))
+                val item = results.last()
+                results[results.lastIndex] = when (rows.getString(2)) {
+                    "star" -> item.copy(star=true)
+                    "note" -> item.copy(note=rows.getString(4))
+                    "link" -> item.copy(tags=item.tags + rows.getString(3))
+                    else -> item
+                }
+            }
+        }
+        return results
+    }
+
+    private fun stamp(path: String, kind: String, tag: String) =
+        scalar("SELECT stamp FROM state WHERE path=? AND kind=? AND tag=?",path,kind,tag) ?: ""
+
+    fun edit(old: Entry, tags: Set<String>, note: String, star: Boolean) {
+        require(note.length <= 32000 && tags.size <= 128 && tags.all { it.isNotBlank() && it.length <= 120 }) { "标签或备注过长" }
+        val changes = JSONArray()
+        fun change(kind: String, path: String, value: Any?, tag: String = "") {
+            val key = JSONArray().put(kind).put(path)
+            if (kind == "link") key.put(tag)
+            changes.put(JSONArray().put(key).put(value ?: JSONObject.NULL).put(stamp(path,kind,tag)))
+        }
+        for (tag in tags - old.tags) {
+            if (scalar("SELECT value FROM state WHERE path=? AND kind='tag'",tag) == null)
+                change("tag",tag,JSONArray().put("").put("blue").put(""))
+            change("link",old.path,true,tag)
+        }
+        for (tag in old.tags - tags) change("link",old.path,null,tag)
+        if (note != old.note) change("note",old.path,note.ifEmpty { null })
+        if (star != old.star) change("star",old.path,if (star) true else null)
+        if (changes.length()==0) return
+        val clock = scalar("SELECT max(name) FROM log")?.substring(4,19)?.toLong() ?: 0L
+        val body = changes.toString().toByteArray()
+        val name = String.format(Locale.ROOT,"qy1-%015d-%s-%s.json",clock+1,scalar("SELECT id FROM device"),body.digest())
+        applyBatch(name,body,account != "local")
+    }
+
+    fun applyBatch(name: String, body: ByteArray, outgoing: Boolean = false) {
+        require(batchName.matches(name) && name.endsWith("-${body.digest()}.json")) { "同步记录校验失败" }
+        if (known(name)) return
+        val changes = JSONArray(body.toString(Charsets.UTF_8))
+        transaction { db ->
+            for (index in 0 until changes.length()) {
+                val change = changes.getJSONArray(index)
+                val key = change.getJSONArray(0)
+                val kind = key.getString(0)
+                if (kind in listOf("filter","rule")) continue
+                val path = key.getString(1)
+                val tag = if (kind=="link") key.getString(2) else ""
+                require(kind in listOf("tag","star","link","note") && (kind=="tag" || valid(path)))
+                if (name <= stamp(path,kind,tag)) continue
+                val value = if (change.isNull(1)) null else change.getString(1)
+                db.execSQL("INSERT OR REPLACE INTO state VALUES(?,?,?,?,?)",arrayOf(path,kind,tag,value,name))
+            }
+            db.execSQL("INSERT INTO log VALUES(?,?)",arrayOf(name,if (outgoing) body else null))
+        }
+    }
+}

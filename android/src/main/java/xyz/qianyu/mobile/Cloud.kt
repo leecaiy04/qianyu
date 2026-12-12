@@ -1,0 +1,113 @@
+package xyz.qianyu.mobile
+
+import android.net.Uri
+import android.util.Xml
+import okhttp3.Credentials
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.ResponseBody
+import org.xmlpull.v1.XmlPullParser
+import java.io.OutputStream
+import java.util.ArrayDeque
+
+class Cloud(val site: String, val user: String, val root: String, val journal: String, password: String) {
+    private val base = site.trimEnd('/').toHttpUrl()
+    val account = listOf(base.toString(),user,root,journal).joinToString("\u0000").toByteArray().digest()
+    private val auth = Credentials.basic(user,password,Charsets.UTF_8)
+    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+
+    init {
+        require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query==null && base.fragment==null) { "请填写 HTTPS 站点根地址" }
+        require(valid(user) && '/' !in user && ':' !in user && password.isNotEmpty()) { "请填写用户 ID 和应用密码" }
+        require(valid(root) && valid(journal) && !"$journal/".startsWith("$root/") && !"$root/".startsWith("$journal/")) { "资料目录和同步目录必须分开" }
+    }
+
+    private fun url(path: String) = base.newBuilder().addPathSegments("remote.php/dav/files/$user/$path").build()
+
+    private fun <Result> request(path: String, method: String, content: ByteArray? = null,
+                                 read: (ResponseBody) -> Result): Result {
+        check(!Thread.currentThread().isInterrupted)
+        val builder = Request.Builder().url(url(path)).header("Authorization",auth)
+        if (method=="PROPFIND") builder.header("Depth","1").header("Content-Type","application/xml; charset=utf-8")
+        if (method=="PUT") builder.header("If-None-Match","*").header("Content-Type","application/json")
+        val request = builder.method(method,content?.toRequestBody()).build()
+        client.newCall(request).execute().use { response ->
+            if (method=="PUT" && response.code==412) {
+                check(bytes(path).contentEquals(content)) { "同步记录冲突" }
+            } else {
+                val accepted = when (method) {
+                    "PROPFIND" -> response.code==207
+                    "PUT" -> response.code==201 || response.code==204
+                    else -> response.code==200
+                }
+                check(accepted) { "Nextcloud ${response.code}：请检查应用密码、目录和权限" }
+            }
+            return read(checkNotNull(response.body))
+        }
+    }
+
+    private fun limited(body: ResponseBody): ByteArray {
+        val source = body.source()
+        require(!source.request(16L*1024*1024+1)) { "单次同步响应超过 16 MiB" }
+        return source.readByteArray()
+    }
+    private fun bytes(path: String) = request(path,"GET",read=::limited)
+
+    private fun list(path: String): Map<String,Boolean> {
+        val xml = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
+        val data = request("$path/","PROPFIND",xml.toByteArray(),::limited)
+        val prefix = Uri.decode(url("$path/").encodedPath)
+        val parser = Xml.newPullParser()
+        val children = mutableMapOf<String,Boolean>()
+        parser.setInput(data.inputStream(),"UTF-8")
+        var href = ""
+        var folder = false
+        var self = false
+        while (parser.next() != XmlPullParser.END_DOCUMENT) {
+            if (parser.namespace != "DAV:") continue
+            if (parser.eventType == XmlPullParser.START_TAG) when (parser.name) {
+                "response" -> { href=""; folder=false }
+                "href" -> if (parser.depth==3) href=Uri.parse(parser.nextText()).path.orEmpty().trimEnd('/')
+                "collection" -> folder=true
+            }
+            if (parser.eventType==XmlPullParser.END_TAG && parser.name=="response") {
+                if (href==prefix.trimEnd('/')) self=folder
+                else if (href.startsWith(prefix)) {
+                    val child=href.removePrefix(prefix)
+                    if (valid(child) && '/' !in child) children[child]=folder
+                }
+            }
+        }
+        check(self) { "未找到指定的 WebDAV 目录" }
+        return children
+    }
+
+    fun sync(library: Library, refresh: Boolean) {
+        require(library.account==account)
+        val names = list(journal).keys.filter { batchName.matches(it) }.sorted()
+        require(names.isNotEmpty()) { "同步目录为空，请先从桌面版同步一次" }
+        if (refresh) {
+            val folders = ArrayDeque<String>()
+            folders.add(root)
+            val files = mutableListOf<Entry>()
+            while (folders.isNotEmpty()) {
+                val current = folders.removeFirst()
+                for ((name,folder) in list(current)) {
+                    if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
+                    val path = "$current/$name"
+                    if (folder) folders.add(path) else files.add(Entry(path.removePrefix("$root/")))
+                }
+            }
+            library.index(files.asSequence(),true)
+        }
+        for (name in names) if (!library.known(name)) library.applyBatch(name,bytes("$journal/$name"))
+        library.flush { name,body -> request("$journal/$name","PUT",body) { Unit } }
+    }
+
+    fun download(path: String, output: OutputStream) {
+        require(valid(path))
+        request("$root/$path","GET") { it.byteStream().copyTo(output) }
+    }
+}

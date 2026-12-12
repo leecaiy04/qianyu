@@ -1,0 +1,294 @@
+package xyz.qianyu.mobile
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.*
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val worker = Executors.newSingleThreadExecutor()
+    private val prefs by lazy { getSharedPreferences("qianyu",MODE_PRIVATE) }
+    private var account = "local"
+    private var cloud: Cloud? = null
+    private var page = 0
+    private var busy = false
+    private var destination: String? = null
+    private var items = listOf<Entry>()
+    private lateinit var list: ListView
+    private lateinit var status: TextView
+    private lateinit var search: SearchView
+    private lateinit var star: CheckBox
+    private lateinit var add: ImageButton
+    private lateinit var sync: ImageButton
+    private lateinit var previous: ImageButton
+    private lateinit var next: ImageButton
+    private lateinit var progress: ProgressBar
+    private val reload = Runnable { page=0; refresh() }
+    private fun dp(size: Int) = (resources.displayMetrics.density * size).toInt()
+    private fun row() = LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
+    private fun column() = row().apply { orientation=LinearLayout.VERTICAL }
+    private fun LinearLayout.flex(view: View) = addView(view,LinearLayout.LayoutParams(0,-2,1f))
+    private fun tool(icon: Int, title: String, click: () -> Unit) = ImageButton(this).apply {
+        setImageResource(icon)
+        layoutParams=LinearLayout.LayoutParams(dp(48),dp(48))
+        contentDescription=title
+        tooltipText=title
+        setBackgroundResource(android.R.drawable.list_selector_background)
+        setOnClickListener { if (!busy) click() }
+    }
+    private fun message(text: String) = Toast.makeText(this,text,Toast.LENGTH_LONG).show()
+
+    override fun onCreate(state: Bundle?) {
+        super.onCreate(state)
+        account=state?.getString("account") ?: prefs.getString("active","local")!!
+        destination=state?.getString("destination")
+        val layout=column()
+        layout.setOnApplyWindowInsetsListener { view,insets ->
+            view.setPadding(dp(12)+insets.systemWindowInsetLeft,insets.systemWindowInsetTop,
+                dp(12)+insets.systemWindowInsetRight,insets.systemWindowInsetBottom)
+            insets
+        }
+        val header=row()
+        header.addView(ImageView(this).apply { setImageResource(R.drawable.logo) })
+        header.flex(TextView(this).apply { text="  签屿"; textSize=22f; setTypeface(typeface,1) })
+        sync=tool(R.drawable.refresh,"同步并刷新目录") { if (cloud==null) connect() else synchronize() }
+        add=tool(R.drawable.folder_plus,"添加本机文件") {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+            },1)
+        }
+        header.addView(add)
+        header.addView(sync)
+        header.addView(tool(R.drawable.more,"资料库设置") { settings() })
+        layout.addView(header)
+        val filters=row()
+        search=SearchView(this).apply {
+            setIconifiedByDefault(false)
+            queryHint="文件、标签、备注"
+            setOnQueryTextListener(object: SearchView.OnQueryTextListener {
+                override fun onQueryTextSubmit(text: String): Boolean { clearFocus(); return true }
+                override fun onQueryTextChange(text: String): Boolean {
+                    removeCallbacks(reload); postDelayed(reload,220); return true
+                }
+            })
+        }
+        filters.flex(search)
+        star=CheckBox(this).apply { text="星标"; setOnCheckedChangeListener { _,_ -> reload.run() } }
+        filters.addView(star)
+        layout.addView(filters)
+        progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate=true }
+        layout.addView(progress,-1,dp(4))
+        val body=FrameLayout(this)
+        list=ListView(this)
+        body.addView(list)
+        val empty=column().apply { gravity=Gravity.CENTER }
+        val emptyLabel=TextView(this).apply { textSize=17f; gravity=Gravity.CENTER }
+        empty.addView(emptyLabel)
+        empty.addView(Button(this).apply { text="添加本机文件"; setOnClickListener { add.performClick() } })
+        empty.addView(Button(this).apply { text="连接 Nextcloud"; setOnClickListener { if (!busy) connect() } })
+        body.addView(empty)
+        list.emptyView=empty
+        list.adapter=object: BaseAdapter() {
+            override fun getCount()=items.size
+            override fun getItem(position: Int)=items[position]
+            override fun getItemId(position: Int)=position.toLong()
+            override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
+                val entry=getItem(position)
+                val view=recycled ?: layoutInflater.inflate(android.R.layout.simple_list_item_2,parent,false)
+                view.findViewById<TextView>(android.R.id.text1).apply {
+                    text=(if (entry.star) "★  " else "") + entry.path.substringAfterLast('/')
+                    textSize=16f; maxLines=2
+                }
+                view.findViewById<TextView>(android.R.id.text2).apply {
+                    val parentPath=if (entry.uri.isBlank()) entry.path.substringBeforeLast('/',"") else ""
+                    text=listOf(entry.tags.joinToString("  ") { "#$it" },parentPath,entry.note)
+                        .filter { it.isNotBlank() }.joinToString("  ·  ").ifEmpty { "未贴标签" }
+                    maxLines=2; textSize=13f
+                }
+                return view
+            }
+        }
+        list.setOnItemClickListener { _,_,index,_ -> if (!busy) edit(items[index]) }
+        layout.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        val footer=row()
+        status=TextView(this).apply { textSize=13f; setOnClickListener { if (!busy) settings() } }
+        footer.flex(status)
+        previous=tool(R.drawable.left,"上一页") { page--; refresh() }
+        next=tool(R.drawable.right,"下一页") { page++; refresh() }
+        footer.addView(previous); footer.addView(next)
+        layout.addView(footer)
+        setContentView(layout)
+        layout.isFocusableInTouchMode=true
+        layout.requestFocus()
+        emptyLabel.text="暂无匹配文件"
+        refresh()
+    }
+
+    private fun refresh(action: ((Library) -> Unit)? = null) {
+        if (busy) return
+        busy=true
+        progress.visibility=View.VISIBLE
+        val query=search.query.toString()
+        val starred=star.isChecked
+        val offset=page*100
+        val selected=account
+        val local=selected=="local"
+        add.visibility=if (local) View.VISIBLE else View.GONE
+        sync.visibility=if (local) View.GONE else View.VISIBLE
+        val source=if (local) "本机" else if (cloud==null) "Nextcloud 离线" else "Nextcloud"
+        status.text="$source · 处理中"
+        worker.execute {
+            var error: String?=null
+            var pending=0
+            val result=runCatching {
+                Library(applicationContext,selected).use { library ->
+                    try { action?.invoke(library) } catch (failure: Exception) { error=failure.message ?: "操作失败" }
+                    pending=library.pending()
+                    library.search(query,starred,offset)
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed) return@runOnUiThread
+                busy=false
+                progress.visibility=View.INVISIBLE
+                error?.let { message(it) }
+                if (query!=search.query.toString() || star.isChecked!=starred) { reload.run(); return@runOnUiThread }
+                val rows=result.getOrElse { message("无法读取本机索引"); emptyList() }
+                if (rows.isEmpty() && page>0) { page--; refresh(); return@runOnUiThread }
+                items=rows.take(100)
+                (list.adapter as BaseAdapter).notifyDataSetChanged()
+                list.setSelection(0)
+                previous.isEnabled=page>0
+                next.isEnabled=rows.size>100
+                status.text="$source · 第 ${page+1} 页" + if (pending>0) " · $pending 批待同步" else ""
+            }
+        }
+    }
+
+    private fun settings() {
+        val saved=prefs.getString("cloud",null)
+        val options=mutableListOf("本机文件","连接 Nextcloud…")
+        if (saved!=null) options.add("上次的云端资料库（离线）")
+        AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
+            if (index==1) connect() else {
+                cloud=null
+                account=if (index==0) "local" else saved!!
+                prefs.edit().putString("active",account).apply()
+                page=0; refresh()
+            }
+        }.show()
+    }
+
+    private fun field(parent: LinearLayout, title: String, value: String="") = EditText(this).apply {
+        parent.addView(TextView(this@MainActivity).apply { text=title })
+        setSingleLine(); setText(value); parent.addView(this)
+    }
+    private fun form()=column().apply { setPadding(dp(20),dp(12),dp(20),0) }
+    private fun dialog(title: String, form: View)=AlertDialog.Builder(this).setTitle(title)
+        .setView(ScrollView(this).apply { addView(form) }).setNegativeButton("取消",null)
+
+    private fun connect() {
+        val fields=form()
+        val site=field(fields,"HTTPS 站点",prefs.getString("site","https://")!!)
+        val user=field(fields,"用户 ID",prefs.getString("user","")!!)
+        val password=field(fields,"应用密码（仅本次会话）").apply {
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled=false
+        }
+        val root=field(fields,"资料目录",prefs.getString("root","工作资料")!!)
+        val remote=field(fields,"签屿同步目录",prefs.getString("journal","QianyuSync/工作资料")!!)
+        val box=dialog("Nextcloud",fields).setPositiveButton("连接并同步",null).show()
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val client=try {
+                Cloud(site.text.toString().trim(),user.text.toString().trim(),root.text.toString().trim('/'),
+                    remote.text.toString().trim('/'),password.text.toString())
+            } catch (failure: Exception) { message("请检查 HTTPS 地址、用户、应用密码和目录"); return@setOnClickListener }
+            box.dismiss()
+            cloud=client
+            account=client.account
+            page=0
+            synchronize()
+        }
+    }
+
+    private fun synchronize() {
+        val client=cloud ?: return
+        refresh { library ->
+            client.sync(library,true)
+            prefs.edit().putString("cloud",client.account).putString("active",client.account)
+                .putString("site",client.site).putString("user",client.user).putString("root",client.root)
+                .putString("journal",client.journal).apply()
+        }
+    }
+
+    private fun edit(entry: Entry) {
+        val fields=form()
+        val tags=field(fields,"标签（每行一个）",entry.tags.joinToString("\n")).apply { setSingleLine(false); maxLines=5 }
+        val note=field(fields,"备注",entry.note).apply { setSingleLine(false); maxLines=6 }
+        val favorite=CheckBox(this).apply { text="星标"; isChecked=entry.star }
+        fields.addView(favorite)
+        val local=entry.uri.isNotBlank()
+        dialog(if (local) entry.path.substringAfterLast('/') else entry.path,fields).setPositiveButton("保存") { _,_ ->
+            val labels=tags.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            val text=note.text.toString()
+            val marked=favorite.isChecked
+            refresh { it.edit(entry,labels,text,marked) }
+        }.setNeutralButton(if (local) "打开" else "下载副本") { _,_ ->
+            if (local) {
+                val uri=Uri.parse(entry.uri)
+                try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri,contentResolver.getType(uri) ?: "*/*")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) } catch (failure: Exception) { message("无法打开，请重新授权或安装对应应用") }
+            } else if (cloud==null) connect() else {
+                destination=entry.path
+                startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    type="application/octet-stream"; addCategory(Intent.CATEGORY_OPENABLE)
+                    putExtra(Intent.EXTRA_TITLE,entry.path.substringAfterLast('/'))
+                },2)
+            }
+        }.show()
+    }
+
+    override fun onActivityResult(code: Int, result: Int, data: Intent?) {
+        super.onActivityResult(code,result,data)
+        if (result!=RESULT_OK || data==null) return
+        if (code==1) {
+            val uris=data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } } ?: listOfNotNull(data.data)
+            account="local"; page=0
+            refresh { library ->
+                library.index(uris.asSequence().map { uri ->
+                    contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    val name=contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    } ?: "文件"
+                    Entry(uri.toString().toByteArray().digest().take(16)+"/"+name,uri.toString())
+                },false)
+            }
+        } else if (code==2) {
+            val path=destination ?: return
+            val output=data.data ?: return
+            val client=cloud ?: return message("请重新连接后下载")
+            refresh {
+                checkNotNull(contentResolver.openOutputStream(output)).use { stream -> client.download(path,stream) }
+                runOnUiThread { message("下载完成") }
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(state: Bundle) {
+        state.putString("account",account); state.putString("destination",destination)
+        super.onSaveInstanceState(state)
+    }
+    override fun onDestroy() {
+        search.removeCallbacks(reload)
+        worker.shutdownNow()
+        super.onDestroy()
+    }
+}

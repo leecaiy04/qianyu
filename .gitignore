@@ -3,3 +3,9 @@ __pycache__/
 *.py[cod]
 *.sqlite3*
 .venv/
+/android/.gradle/
+/android/.kotlin/
+/android/build/
+/android/local.properties
+*.jks
+*.keystore
