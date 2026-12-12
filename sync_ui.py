@@ -1,14 +1,51 @@
 import hashlib
+import os
+import subprocess
 from pathlib import Path
 import time
 
 from PyQt5 import QtCore as Core, QtWidgets as Ui
 
-from cloud import Folder, Journal, encode, valid_path
+from cloud import Folder, Journal, atomic_write, encode, valid_path
 from jobs import Channel
 from library import Library
 from nextcloud import WebDAV, address
 from widgets import button, line
+
+
+def credential(database, config, password=None):
+    identity = hashlib.sha256(encode([database.stem,config['server'],config['user']])).hexdigest()
+    if os.name == 'nt':
+        import ctypes
+        class Blob(ctypes.Structure):
+            _fields_ = [('size',ctypes.c_ulong),('data',ctypes.c_void_p)]
+        path = database.parent / (identity + '.dpapi')
+        if password == '':
+            if path.exists():
+                path.unlink()
+            return
+        raw = password.encode() if password else path.read_bytes()
+        buffer = ctypes.create_string_buffer(raw)
+        source, result = Blob(len(raw),ctypes.addressof(buffer)), Blob()
+        api = ctypes.windll.crypt32
+        operation = api.CryptProtectData if password else api.CryptUnprotectData
+        if not operation(ctypes.byref(source),None,None,None,None,1,ctypes.byref(result)):
+            raise ctypes.WinError()
+        try:
+            data = ctypes.string_at(result.data,result.size)
+            if not password:
+                return data.decode()
+            atomic_write(path.parent,path.name,data)
+        finally:
+            ctypes.windll.kernel32.LocalFree(ctypes.c_void_p(result.data))
+        return
+    action = ['store','--label=Qianyu Nextcloud'] if password else ['lookup' if password is None else 'clear']
+    try:
+        process = subprocess.run(['secret-tool',*action,'qianyu',identity],input=(password or '').encode(),
+                                 stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,timeout=10,check=True)
+        return process.stdout.decode().rstrip('\n')
+    except (OSError,subprocess.SubprocessError) as error:
+        raise OSError('无法访问系统密钥环，请检查 secret-tool 和密钥环解锁状态。') from error
 
 
 class Settings(Ui.QDialog):
@@ -46,6 +83,9 @@ class Settings(Ui.QDialog):
         web.addRow('站点地址',self.server)
         web.addRow('用户 ID',self.user)
         web.addRow('应用密码',self.password)
+        self.remember = Ui.QCheckBox('使用系统保护保存应用密码')
+        self.remember.setChecked(config.get('remember',False))
+        web.addRow(self.remember)
         web.addRow('远程元数据目录',self.remote)
         web.addRow('远程资料目录',self.documents)
         form.addRow(self.web)
@@ -94,6 +134,7 @@ class Settings(Ui.QDialog):
                 raise ValueError('元数据目录须位于远程资料目录之外。')
         scope = [config['folder']] if mode==1 else [config['server'],config['user'],config['remote']]
         config['space'] = hashlib.sha256(encode(scope)).hexdigest()
+        config['remember'] = self.web.isVisibleTo(self) and self.remember.isChecked()
         return config
 
 
@@ -153,12 +194,25 @@ class Sync:
         if config.get('mode'):
             self.password = password
             self.config = config
+            if config.get('remember') and not password:
+                database = self.window.library.database
+                self.status.setText('Nextcloud · 正在解锁')
+                def unlocked(value,error):
+                    self.password = value or ''
+                    if self.password:
+                        self.changed()
+                    else:
+                        self.status.setText('Nextcloud · 待登录')
+                self.job.submit(lambda stop:credential(database,config),unlocked)
+                return
             if not password and config['mode']==2:
                 self.status.setText('Nextcloud · 待登录')
             else:
                 self.changed()
 
     def changed(self):
+        if not self.window.closing and not self.window.backup_timer.isActive():
+            self.window.backup_timer.start()
         if self.config and not self.window.closing:
             self.dirty = True
             if not self.paused and (self.config['mode']!=2 or self.password):
@@ -184,6 +238,10 @@ class Sync:
                         warning += '\n将创建可见的系统标签，并修改远程资料目录下同路径文件的标签关联。'
                     if not self.window.confirm(warning+'\n确认保存？'):
                         continue
+                if config['remember']:
+                    credential(library.database,config,password)
+                if old.get('remember') and (not config['remember'] or any(old[field]!=config[field] for field in ('server','user'))):
+                    credential(library.database,old,'')
                 library.configure('cloud',config)
                 self.start(config,password)
                 break

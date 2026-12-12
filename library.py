@@ -103,6 +103,11 @@ class Library:
                 file INTEGER REFERENCES files ON DELETE CASCADE,
                 tag INTEGER REFERENCES tags ON DELETE CASCADE, PRIMARY KEY(file, tag));
             CREATE INDEX IF NOT EXISTS by_tag ON links(tag);
+            CREATE TABLE IF NOT EXISTS folders(path TEXT NOT NULL, tag INTEGER REFERENCES tags ON DELETE CASCADE,
+                PRIMARY KEY(path,tag));
+            CREATE TABLE IF NOT EXISTS file_moves(old TEXT PRIMARY KEY, destination TEXT);
+            CREATE TABLE IF NOT EXISTS undo_links(file INTEGER REFERENCES files ON DELETE CASCADE,
+                tag INTEGER REFERENCES tags ON DELETE CASCADE, added INTEGER, PRIMARY KEY(file,tag));
         """)
 
     def option(self, name, default=None):
@@ -137,6 +142,9 @@ class Library:
                     moves.append((name, prior))
                     gone.discard(prior)
         with self.db:
+            if moves and self.option('cloud',{}).get('mode'):
+                self.db.executemany('UPDATE file_moves SET destination=? WHERE destination=?',moves)
+                self.db.executemany('INSERT OR REPLACE INTO file_moves(destination,old) VALUES(?,?)',moves)
             self.db.executemany('UPDATE files SET path=?,missing=0 WHERE path=?', moves)
             self.db.executemany('UPDATE files SET missing=1 WHERE path=?', ((path,) for path in gone))
             self.db.executemany('DELETE FROM documents WHERE file=(SELECT id FROM files WHERE path=?)',
@@ -199,13 +207,36 @@ class Library:
 
     def files(self):
         rows = {}
-        for row in self.db.execute('SELECT * FROM files ORDER BY modified DESC,path'):
+        empty = frozenset()
+        folders, inherited = {}, {}
+        for path, key in self.db.execute('SELECT path,tag FROM folders'):
+            folders.setdefault(path,set()).add(key)
+        for row in self.db.execute('SELECT id,path,size,modified,missing,starred,note FROM files ORDER BY modified DESC,path'):
             name = row['path'].rsplit('/', 1)[-1]
-            rows[row['id']] = dict(row, tags=set(), name=name,
+            tags = empty
+            if folders:
+                parent = row['path'].rpartition('/')[0]
+                if parent not in inherited:
+                    current, keys = parent, set(folders.get('.',empty))
+                    while current:
+                        keys.update(folders.get(current,empty))
+                        current = current.rpartition('/')[0]
+                    inherited[parent] = frozenset(keys) if keys else empty
+                tags = inherited[parent]
+            rows[row['id']] = dict(row, tags=tags, inherited=tags, direct=empty, name=name,
                                    kind=EXTENSIONS.get(name.rpartition('.')[2].lower() if '.' in name else '', '其他'))
         for item, tag in self.db.execute('SELECT file,tag FROM links'):
-            rows[item]['tags'].add(tag)
+            row = rows[item]
+            row['direct'] |= {tag}
+            row['tags'] = row['direct'] | row['inherited'] if row['inherited'] else row['direct']
         return list(rows.values())
+
+    def folder_tag(self, path, key, remove=False):
+        with self.db:
+            if remove:
+                self.db.execute('DELETE FROM folders WHERE path=? AND tag=?',(path,key))
+            else:
+                self.db.execute('INSERT OR IGNORE INTO folders VALUES(?,?)',(path,key))
 
     def save_tag(self, name, category='', color='blue', aliases='', key=None):
         values = (name.strip(), category.strip(), color, aliases.strip())
@@ -237,14 +268,32 @@ class Library:
                 else:
                     state['tags'] = sorted((set(state['tags']) - {key}) | {target})
         self.set_option('filters', saved)
+        for field in ('pins','recent_tags'):
+            values = [target if item==key else item for item in self.option(field,[])]
+            self.set_option(field,list(dict.fromkeys(filter(None,values))))
+        if target:
+            self.db.execute('INSERT OR IGNORE INTO folders SELECT path,? FROM folders WHERE tag=?',(target,key))
         self.db.execute('DELETE FROM tags WHERE id=?', (key,))
 
     def assign(self, ids, add=(), remove=()):
         with self.db:
+            self.db.execute('DELETE FROM undo_links')
+            self.db.executemany('INSERT INTO undo_links SELECT ?,?,1 WHERE NOT EXISTS (SELECT 1 FROM links WHERE file=? AND tag=?)',
+                                ((item,tag,item,tag) for item in ids for tag in add))
+            self.db.executemany('INSERT INTO undo_links SELECT file,tag,0 FROM links WHERE file=? AND tag=?',
+                                ((item,tag) for item in ids for tag in remove))
+            if add:
+                self.set_option('recent_tags',list(dict.fromkeys([*add,*self.option('recent_tags',[])]))[:9])
             self.db.executemany('INSERT OR IGNORE INTO links VALUES(?,?)',
                                 ((item, tag) for item in ids for tag in add))
             self.db.executemany('DELETE FROM links WHERE file=? AND tag=?',
                                 ((item, tag) for item in ids for tag in remove))
+
+    def undo(self):
+        with self.db:
+            self.db.execute('DELETE FROM links WHERE (file,tag) IN (SELECT file,tag FROM undo_links WHERE added=1)')
+            self.db.execute('INSERT OR IGNORE INTO links SELECT file,tag FROM undo_links WHERE added=0')
+            self.db.execute('DELETE FROM undo_links')
 
     def star(self, ids, value):
         with self.db:

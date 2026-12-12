@@ -71,6 +71,7 @@ def label(text, size=14, color=INK, bold=False):
     widget.setText(text)
     widget.setStyleSheet('color:%s;font-size:%dpx;font-weight:%s;' %
                           (color, size, 'bold' if bold else 'normal'))
+    widget.setProperty('labelStyle',widget.styleSheet())
     return widget
 
 
@@ -301,11 +302,15 @@ class FilePainter(Ui.QStyledItemDelegate):
         painter.setRenderHint(Gui.QPainter.Antialiasing)
         model = index.model()
         row = model.rows[index.row()]
+        dark = Ui.QApplication.instance().property('dark')
+        ink = '#eceff2' if dark else INK
+        selected = Gui.QColor('#20544e' if dark else '#e7f5f2')
+        hover = Gui.QColor('#303438' if dark else '#f7f9fb')
         if self.parent().viewMode() == Ui.QListView.IconMode:
             if option.state & Ui.QStyle.State_Selected:
-                painter.fillRect(0,0,width,area.height(),Gui.QColor('#e7f5f2'))
+                painter.fillRect(0,0,width,area.height(),selected)
             elif option.state & Ui.QStyle.State_MouseOver:
-                painter.fillRect(0,0,width,area.height(),Gui.QColor('#f7f9fb'))
+                painter.fillRect(0,0,width,area.height(),hover)
             image = self.parent().thumbnail(row) if row['kind']=='图片' and not row['missing'] else None
             if image:
                 painter.drawPixmap((width-image.width())//2, (100-image.height())//2, image)
@@ -313,17 +318,17 @@ class FilePainter(Ui.QStyledItemDelegate):
                 icon(*file_symbol(row)).paint(painter,(width-40)//2,28,40,40)
             if row['starred']:
                 icon('star','#df9418',True).paint(painter,width-21,5,16,16)
-            painter.setPen(Gui.QColor(INK))
+            painter.setPen(Gui.QColor(ink))
             title = painter.fontMetrics().elidedText(row['name'],Qt.ElideMiddle,width-8)
             painter.drawText(Core.QRect(4,101,width-8,24),Qt.AlignCenter,title)
             painter.restore()
             return
         if option.state & Ui.QStyle.State_Selected:
-            painter.fillRect(0, 0, width, 66, Gui.QColor('#e7f5f2'))
+            painter.fillRect(0, 0, width, 66, selected)
             painter.fillRect(0, 0, 3, 66, Gui.QColor(ACCENT))
         elif option.state & Ui.QStyle.State_MouseOver:
-            painter.fillRect(0, 0, width, 66, Gui.QColor('#f7f9fb'))
-        painter.fillRect(13, 65, width - 24, 1, Gui.QColor('#ebeff3'))
+            painter.fillRect(0, 0, width, 66, hover)
+        painter.fillRect(13, 65, width - 24, 1, Gui.QColor('#39434a' if dark else '#ebeff3'))
         symbol, color = file_symbol(row)
         icon(symbol, color).paint(painter, 12, 20, 25, 25)
         font = Gui.QFont(option.font)
@@ -331,13 +336,13 @@ class FilePainter(Ui.QStyledItemDelegate):
         def text(value, left, top, length, tint, size=12, alignment=Qt.AlignLeft):
             font.setPixelSize(size)
             painter.setFont(font)
-            painter.setPen(Gui.QColor(tint))
+            painter.setPen(Gui.QColor(tint).lighter(170) if dark and tint!=ink else Gui.QColor(tint))
             painter.drawText(Core.QRect(left, top, length, 22), alignment | Qt.AlignVCenter,
                              painter.fontMetrics().elidedText(value, Qt.ElideMiddle, length))
 
         edge = width - (134 if width > 525 else 44)
         start = int(edge * .63) if width > 420 else edge
-        text(row['name'], 48, 11, start - 57, INK, 14)
+        text(row['name'], 48, 11, start - 57, ink, 14)
         parent = str(Path(row['path']).parent)
         prefix = '第 %d 组 · ' % model.groups[row['id']] if model.groups else ''
         text(prefix + (parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),

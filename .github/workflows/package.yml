@@ -68,7 +68,8 @@ jobs:
           from pathlib import Path
           from library import Library, scan
           from documents import index_documents, search_documents
-          from cloud import Folder, Journal
+          from cloud import Folder, Journal, checkpoint, recover, recovery_files
+          from sync_ui import credential
           from main import needs_confirmation
           with tempfile.TemporaryDirectory() as folder, ExitStack() as connections:
               root = Path(folder)
@@ -113,6 +114,33 @@ jobs:
               assert sync(first)[1] == 1
               assert first.library.files()[0]['note'] == second.library.files()[0]['note']
               assert sync(first) == (0, 0)
+              library = first.library
+              library.configure('cloud',dict(mode=1))
+              (library.root / relative).rename(library.root / '新名称.txt')
+              library.sync(scan(library.root))
+              sync(first)
+              sync(second)
+              assert second.library.files()[0]['note'] and second.library.files()[0]['tags']
+              (second.library.root / relative).rename(second.library.root / '新名称.txt')
+              second.library.sync(scan(second.library.root))
+              sync(second)
+              sync(first)
+              assert second.library.files()[0]['note'] == library.files()[0]['note']
+              key = library.save_tag('继承')
+              library.folder_tag('.',key)
+              library.assign([1],[key])
+              library.undo()
+              row = library.files()[0]
+              assert key in row['tags'] and key not in row['direct']
+              checkpoint(library)
+              library.delete_tag(key)
+              recover(library,recovery_files(library)[0])
+              assert library.files()[0]['inherited']
+              config = dict(server='https://example.invalid',user='test')
+              if os.name=='nt':
+                  credential(library.database,config,'test-only')
+                  assert credential(library.database,config)=='test-only'
+                  credential(library.database,config,'')
       - name: Build standalone executable
         run: python packaging/windows.py
       - name: Check packaged desktop startup

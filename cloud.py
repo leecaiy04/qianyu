@@ -14,6 +14,49 @@ from library import COLORS, TYPES
 MAX_BYTES = 16 * 1024 * 1024
 FILENAME = re.compile(r'qy1-([0-9]{15})-([a-f0-9]{32})-([a-f0-9]{64})\.json')
 OPTIONAL = {'rule': 'rules', 'filter': 'filters'}
+LOCAL = dict(rules=True, filters=True)
+
+
+def recovery_files(library):
+    return sorted(library.database.with_suffix('.history').glob('*.qy'), reverse=True)
+
+
+def checkpoint(library):
+    folder = library.database.with_suffix('.history')
+    folder.mkdir(mode=0o700, exist_ok=True)
+    with library.db:
+        library.db.execute('BEGIN')
+        data = snapshot(library, LOCAL)
+        names = {key:tag['name'] for key,tag in library.tags().items()}
+        for path, key in library.db.execute('SELECT path,tag FROM folders ORDER BY path,tag'):
+            data['folder', path, names[key]] = True
+    blob = pack(data)
+    previous = recovery_files(library)
+    if previous and previous[0].read_bytes() == blob:
+        return
+    target = folder / ('%019d-%s.qy' % (time.time_ns(),hashlib.sha256(blob).hexdigest()))
+    atomic_write(folder, target.name, blob)
+    for expired in previous[13:]:
+        expired.unlink()
+
+
+def recover(library, path):
+    blob = path.read_bytes()
+    if path.is_symlink() or not path.stem.endswith('-'+hashlib.sha256(blob).hexdigest()):
+        raise ValueError('本机恢复点校验失败，未修改资料库。')
+    data = unpack(blob)
+    checkpoint(library)
+    with library.db:
+        library.db.execute('BEGIN IMMEDIATE')
+        actual = snapshot(library, LOCAL)
+        for key in data:
+            if key[0] in ('link','star','note') and not library.db.execute(
+                    'SELECT 1 FROM files WHERE path=?',(key[1],)).fetchone():
+                raise ValueError('备份中有无法匹配的文件，请核对路径：' + key[1])
+        materialize(library,actual,data,LOCAL)
+        library.db.execute('DELETE FROM folders')
+        library.db.executemany('INSERT INTO folders SELECT ?,id FROM tags WHERE name=?',
+                               (key[1:] for key in data if key[0]=='folder'))
 
 
 def encode(value):
@@ -50,17 +93,21 @@ class Folder:
             return source.read(MAX_BYTES + 1)
 
     def write(self, name, content):
-        temporary = None
-        try:
-            with tempfile.NamedTemporaryFile(dir=self.folder, prefix='.qy-', delete=False) as output:
-                temporary = Path(output.name)
-                output.write(content)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, self.folder / name)
-        finally:
-            if temporary and temporary.exists():
-                temporary.unlink()
+        atomic_write(self.folder, name, content)
+
+
+def atomic_write(folder, name, content):
+    temporary = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=folder, prefix='.qy-', delete=False) as output:
+            temporary = Path(output.name)
+            output.write(content)
+            output.flush()
+            os.fsync(output.fileno())
+        os.replace(temporary, folder / name)
+    finally:
+        if temporary and temporary.exists():
+            temporary.unlink()
 
 
 def snapshot(library, config):
@@ -178,6 +225,9 @@ class Journal:
             CREATE TABLE IF NOT EXISTS cloud_state(space TEXT PRIMARY KEY, clock INTEGER, items BLOB, baseline BLOB,
                 delayed INTEGER, native TEXT);
             CREATE TABLE IF NOT EXISTS cloud_log(space TEXT, name TEXT, outbox BLOB, PRIMARY KEY(space,name));
+            CREATE TABLE IF NOT EXISTS cloud_archive(space TEXT, names BLOB);
+            CREATE TABLE IF NOT EXISTS cloud_moves(space TEXT, old TEXT, destination TEXT, stamp TEXT,
+                PRIMARY KEY(space,old));
             CREATE TABLE IF NOT EXISTS cloud_history(id INTEGER PRIMARY KEY, space TEXT, created TEXT,
                 label TEXT, data BLOB);
         ''')
@@ -211,6 +261,13 @@ class Journal:
                    if enabled(key,self.config) and self.base.get(key) != actual.get(key)]
         if not changes:
             return False
+        moves = dict(self.db.execute('SELECT old,destination FROM file_moves'))
+        if moves:
+            for change in changes:
+                key,value,parent = change
+                if key[0] in ('star','note','link') and value is None and key[1] in moves:
+                    change[2] = 'move:' + encode([parent,moves[key[1]]]).decode()
+            self.db.execute('DELETE FROM file_moves')
         content = encode(changes)
         if len(content)>MAX_BYTES or not all(validate(key,value) for key,value,parent in changes):
             raise ValueError('本次变更超过 16 MiB 或含跨平台不兼容的路径、标签。')
@@ -238,6 +295,8 @@ class Journal:
     def exchange(self, store, stop):
         names = store.names()
         seen = set()
+        for blob, in self.db.execute('SELECT names FROM cloud_archive WHERE space=?',(self.space,)):
+            seen.update(zlib.decompress(blob).decode().splitlines())
         sent = 0
         for name, content in self.db.execute('SELECT name,outbox FROM cloud_log WHERE space=?',(self.space,)).fetchall():
             if stop():
@@ -251,6 +310,14 @@ class Journal:
                 with self.db:
                     self.db.execute('UPDATE cloud_log SET outbox=NULL WHERE space=? AND name=?',(self.space,name))
                 sent += 1
+        if len(seen)>=512:
+            with self.db:
+                self.db.execute('BEGIN IMMEDIATE')
+                batch = [row[0] for row in self.db.execute(
+                    'SELECT name FROM cloud_log WHERE space=? AND outbox IS NULL ORDER BY name LIMIT 512',(self.space,))]
+                if len(batch)==512:
+                    self.db.execute('INSERT INTO cloud_archive VALUES(?,?)',(self.space,zlib.compress('\n'.join(batch).encode())))
+                    self.db.executemany('DELETE FROM cloud_log WHERE space=? AND name=?',((self.space,name) for name in batch))
         incoming = []
         size = 0
         for name in sorted(names - seen):
@@ -276,6 +343,13 @@ class Journal:
                 for raw,value,parent in changes:
                     key = tuple(raw)
                     stamp, old = self.items.get(key, ('',None))
+                    if parent.startswith('move:') and value is None and key[0] in ('star','note','link'):
+                        parent,destination = json.loads(parent[5:])
+                        if not isinstance(parent,str) or not valid_path(destination):
+                            raise ValueError('同步改名记录无效')
+                        if stamp < name:
+                            self.db.execute('INSERT OR REPLACE INTO cloud_moves VALUES(?,?,?,?)',
+                                            (self.space,key[1],destination,name))
                     if key[0]=='note' and stamp and stamp != parent and old != value:
                         conflicts[key] = old if stamp < name else value
                     if stamp < name:
@@ -291,11 +365,20 @@ class Journal:
                         desired[key] = True
                     else:
                         desired.pop(key,None)
-            if actual != desired:
+            self.db.execute('''DELETE FROM cloud_moves WHERE space=? AND EXISTS
+                (SELECT 1 FROM files WHERE path=destination AND missing=0)''',(self.space,))
+            waiting = dict(self.db.execute('SELECT old,stamp FROM cloud_moves WHERE space=?',(self.space,)))
+            deferred = False
+            if waiting:
+                for key in actual.keys() - desired.keys():
+                    if key[0] in ('link','star','note') and self.items.get(key,[''])[0] == waiting.get(key[1]):
+                        desired[key] = actual[key]
+                        deferred = True
+            if actual != desired and (incoming or native):
                 self.history('接收变更前 · %d 批' % len(incoming),actual)
             if conflicts:
                 self.history('备注冲突 · %d 项' % len(conflicts),conflicts)
-            self.delayed = materialize(self.library,actual,desired,self.config)
+            self.delayed = materialize(self.library,actual,desired,self.config) or deferred
             after = snapshot(self.library,self.config)
             if native:
                 self.base = actual

@@ -4,13 +4,15 @@ import sys
 import traceback
 import uuid
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
-from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui
+from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
 
 from library import COLORS, TYPES, Library, export_csv, filter_files, scan
 from jobs import Channel
+from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
 from documents import available_path, clear_documents, duplicates, extract, index_documents, recognize, search_documents
 from extensions import local_model, publish, windows_menu
@@ -18,7 +20,7 @@ from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, T
                      file_size, file_symbol, icon, label, line, modified, preview)
 
 
-VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件']
+VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件','最近打开']
 
 
 def needs_confirmation(path):
@@ -80,6 +82,9 @@ class Window(Ui.QMainWindow):
         self.query_job = Channel(self)
         self.preview_job = Channel(self)
         self.tool_job = Channel(self)
+        self.backup_job = Channel(self)
+        self.backup_timer = Core.QTimer(self,singleShot=True,interval=30000)
+        self.backup_timer.timeout.connect(self.backup_local)
         self.progress.connect(lambda message: self.statusBar().showMessage(message, 3000))
         self.preview_timer = Core.QTimer(self, singleShot=True, interval=125)
         self.preview_timer.timeout.connect(self.read_preview)
@@ -107,8 +112,13 @@ class Window(Ui.QMainWindow):
         layout.addWidget(self.detail)
         self.statusBar().setSizeGripEnabled(False)
         self.cloud = Sync(self)
-        self.statusBar().setStyleSheet('background:#f4f7fa;color:#61778a;font-size:12px;')
+        self.theme(self.settings.value('dark',False,type=bool))
         self.keys = []
+        for sequence,action in [('Ctrl+Z',self.undo_tags)] + [
+                (str(number),lambda slot=number:self.short_tag(slot)) for number in range(1,10)]:
+            shortcut = Ui.QShortcut(Gui.QKeySequence(sequence),self.listing,context=Qt.WidgetShortcut)
+            shortcut.activated.connect(action)
+            self.keys.append(shortcut)
         for sequence, action in [('Ctrl+O', self.choose), ('F5', self.refresh), ('Ctrl+F', self.search.setFocus),
                                  ('Ctrl+T', self.batch), ('Escape', self.clear_filters),
                                  ('Ctrl+N', self.edit_tag)]:
@@ -121,6 +131,68 @@ class Window(Ui.QMainWindow):
             self.load(folder)
         elif self.history:
             self.load(self.history[0])
+
+    def theme(self,dark):
+        self.settings.setValue('dark',dark)
+        app = Ui.QApplication.instance()
+        app.setProperty('dark',dark)
+        style = STYLE
+        if dark:
+            style += '''
+            QWidget {color:#e5e8ec;}
+            QMainWindow,QDialog,#middle,#detail,QScrollArea,QAbstractItemView,QMenu {background:#202326;}
+            #rail,#rail QListWidget,#rail QTreeWidget,QStatusBar {background:#181b1e;}
+            QLineEdit,QComboBox,QPlainTextEdit,QPushButton {background:#303438;border-color:#495056;}
+            QListWidget::item:hover,QMenu::item:selected,QPushButton:hover,QPushButton#flat:hover {background:#39434a;}
+            QTreeWidget::item:selected,QListWidget::item:selected,QPushButton:checked {background:#20544e;color:#acf5da;}
+            #rail,#detail {border-color:#39434a;}
+            '''
+        app.setStyleSheet(style)
+        for widget in self.findChildren(Ui.QLabel):
+            if widget.property('labelStyle'):
+                original = widget.property('labelStyle')
+                widget.setStyleSheet(original.replace('#223347','#eceff2').replace(MUTED,'#bac6cf').replace(ACCENT,'#68dcca') if dark else original)
+        for widget in (self.picture,self.excerpt):
+            widget.setStyleSheet('background:%s;border:none;border-radius:6px;font-size:13px;' % ('#303438' if dark else '#f5f8fa'))
+
+    def quick_search(self):
+        if self.isMinimized():
+            self.showNormal()
+        self.raise_()
+        self.activateWindow()
+        self.search.setFocus()
+        self.search.selectAll()
+
+    def short_tag(self,slot):
+        pins = self.library.option('pins',[]) if self.library else []
+        if slot <= len(pins):
+            self.apply_tag(pins[slot-1])
+
+    def pin(self,key):
+        pins = self.library.option('pins',[])
+        if key in pins:
+            pins.remove(key)
+        else:
+            pins.append(key)
+        self.library.configure('pins',pins)
+        self.show_tags()
+
+    def smart_folders(self):
+        self.smart.clear()
+        self.smart.addItem(icon('folder'),'智能文件夹')
+        if self.library:
+            for name,state in sorted(self.library.option('filters',{}).items()):
+                self.smart.addItem(name,state)
+            self.smart.addItem('保存当前筛选…')
+        self.smart.setEnabled(bool(self.library))
+
+    def smart_open(self,index):
+        state = self.smart.itemData(index)
+        self.smart.setCurrentIndex(0)
+        if state:
+            self.apply_filter(state)
+        elif index and self.only_ids is None and self.view!=4:
+            self.save_filter()
 
     def make_sidebar(self):
         rail = Ui.QWidget()
@@ -140,11 +212,15 @@ class Window(Ui.QMainWindow):
         layout.addWidget(self.folders)
         layout.addSpacing(10)
         self.views = Ui.QListWidget()
-        self.views.setFixedHeight(150)
+        self.views.setFixedHeight(182)
         self.views.setIconSize(Core.QSize(18,18))
         self.views.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.views.currentRowChanged.connect(self.change_view)
         layout.addWidget(self.views)
+        self.smart = Ui.QComboBox()
+        self.smart.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        self.smart.activated.connect(self.smart_open)
+        layout.addWidget(self.smart)
         self.new_tag = button('plus','新建标签',self.edit_tag)
         layout.addLayout(line(label('标签', 13, MUTED, True), None, self.new_tag))
         self.find_tag = Ui.QLineEdit()
@@ -320,6 +396,25 @@ class Window(Ui.QMainWindow):
         self.load(event.mimeData().urls()[0].toLocalFile())
         event.acceptProposedAction()
 
+    def backup_local(self):
+        root = self.library.root
+        def work(stop):
+            library = Library(root)
+            try:
+                checkpoint(library)
+                library.db.execute('PRAGMA optimize')
+                library.db.execute('PRAGMA wal_checkpoint(PASSIVE)')
+            finally:
+                library.db.close()
+        def done(result,error):
+            if error:
+                self.statusBar().showMessage('本机备份失败：'+error,8000)
+        self.backup_job.submit(work,done)
+
+    def recover_local(self,path):
+        if self.confirm('用此恢复点替换全库标签、目录继承、备注、星标、规则与筛选？恢复前会另存当前状态。变更会随下次同步发送。'):
+            self.metadata('本机恢复',lambda library:recover(library,path))
+
     def load(self, folder):
         if self.worker or self.updating:
             return
@@ -336,8 +431,11 @@ class Window(Ui.QMainWindow):
             self.watch.removePaths(self.watch.directories())
         self.directories = []
         if self.library:
+            if self.backup_timer.isActive():
+                self.backup_local()
             self.library.db.close()
         self.library = library
+        self.backup_timer.start()
         self.cloud.start(library.option('cloud',{}))
         self.listing.root = library.root
         self.listing.stop_images()
@@ -386,7 +484,8 @@ class Window(Ui.QMainWindow):
             for row in rows:
                 if row['id'] in edits:
                     previous = edits[row['id']]
-                    row.update(note=previous['note'],starred=previous['starred'],tags=previous['tags'])
+                    row.update(note=previous['note'],starred=previous['starred'],direct=previous['direct'],
+                               tags=previous['direct'] | row['inherited'])
         self.rows = rows
         self.rebuild()
 
@@ -435,15 +534,18 @@ class Window(Ui.QMainWindow):
 
     def rebuild(self):
         self.save_note()
+        self.smart_folders()
         if self.library:
             self.tags = self.library.tags()
         available = [row for row in self.rows if not row['missing']]
         counts = [len(available),sum(row['starred'] for row in available),
                   sum(not row['tags'] for row in available),len(self.rows)-len(available)]
         self.counts = counts
+        recent = set(self.library.option('opened',[])) if self.library else set()
+        counts.append(sum(row['id'] in recent for row in available) if recent else 0)
         self.views.blockSignals(True)
         self.views.clear()
-        for number, symbol in enumerate(['files','star','tag','triangle-alert']):
+        for number, symbol in enumerate(['files','star','tag','triangle-alert','folder-open']):
             item = Ui.QListWidgetItem(icon(symbol), '%s     %d' % (VIEWS[number], counts[number]))
             item.setSizeHint(Core.QSize(155, 36))
             self.views.addItem(item)
@@ -459,7 +561,17 @@ class Window(Ui.QMainWindow):
         self.filter()
 
     def show_tags(self):
-        self.tag_list.fill(self.tags,self.tag_counts,self.filters,self.find_tag.text().casefold())
+        tags = {}
+        if self.library:
+            for number,key in enumerate(self.library.option('pins',[]),1):
+                if key in self.tags:
+                    tags[key] = dict(self.tags[key],category='已置顶',name='%d · %s' % (number,self.tags[key]['name']))
+            for key in self.library.option('recent_tags',[]):
+                if key in self.tags and key not in tags:
+                    tags[key] = dict(self.tags[key],category='最近使用')
+        for key,tag in self.tags.items():
+            tags.setdefault(key,tag)
+        self.tag_list.fill(tags,self.tag_counts,self.filters,self.find_tag.text().casefold())
 
     def change_view(self, number):
         self.only_ids = None
@@ -506,6 +618,8 @@ class Window(Ui.QMainWindow):
         days = [0,7,30,365][self.days.currentIndex()]
         order = self.sort.currentIndex()
         source, tags, subset = self.rows, self.tags, self.only_ids
+        if view==4:
+            subset = {key:index for index,key in enumerate(self.library.option('opened',[]))}
         database = self.library.database if self.library and self.fulltext and query else None
 
         def run(stop):
@@ -617,9 +731,13 @@ class Window(Ui.QMainWindow):
         self.chips.clear()
         for key in sorted(row['tags']):
             tag = self.tags[key]
-            chip = Ui.QListWidgetItem(tag['name'] + '  ×')
+            inherited = key in row['inherited']
+            removable = key in row['direct']
+            chip = Ui.QListWidgetItem(tag['name'] + (' · 继承' if inherited else '') + ('  ×' if removable else ''))
             chip.setData(Qt.UserRole,key)
-            chip.setToolTip('移除标签：' + tag['name'])
+            chip.setToolTip('移除手动标签：' + tag['name'] if removable else '来自上级目录')
+            if not removable:
+                chip.setFlags(Qt.NoItemFlags)
             color = Gui.QColor(COLORS[tag['color']])
             chip.setForeground(color)
             color.setAlpha(22)
@@ -694,6 +812,12 @@ class Window(Ui.QMainWindow):
                 return
         if not Gui.QDesktopServices.openUrl(Core.QUrl.fromLocalFile(str(path))):
             raise OSError('无法打开文件，请检查默认应用。')
+        if not folder:
+            recent = list(dict.fromkeys([row['id'],*self.library.option('opened',[])]))[:50]
+            self.library.configure('opened',recent)
+            self.views.item(4).setText('最近打开     %d' % len(recent))
+            if self.view==4:
+                self.filter()
 
     def copy_path(self):
         text = '\n'.join(str(self.library.root / row['path']) for row in self.selected())
@@ -760,6 +884,22 @@ class Window(Ui.QMainWindow):
             self.rebuild()
             return saved
 
+    def set_folder_tag(self,key,path=None):
+        remove = path is not None
+        if not remove:
+            selected = Ui.QFileDialog.getExistingDirectory(self,'选择继承目录',str(self.library.root))
+            if not selected:
+                return
+            try:
+                path = Path(selected).resolve().relative_to(self.library.root).as_posix()
+            except ValueError:
+                raise ValueError('请选择当前资料库中的目录。')
+        self.metadata('更新目录继承',lambda library:library.folder_tag(path,key,remove))
+
+    def undo_tags(self):
+        if self.library and self.library.db.execute('SELECT 1 FROM undo_links LIMIT 1').fetchone():
+            self.metadata('撤销贴标',lambda library:library.undo())
+
     def tag_menu(self, point):
         item = self.tag_list.itemAt(point)
         if not item or item.data(0, Qt.UserRole) is None:
@@ -771,7 +911,14 @@ class Window(Ui.QMainWindow):
             menu.addAction('从所选文件移除', lambda: self.apply_tag(key, True))
             menu.addSeparator()
         menu.addAction('编辑标签和分组', lambda: self.edit_tag(key))
+        pins = self.library.option('pins',[])
+        menu.addAction('取消置顶' if key in pins else '置顶标签',lambda:self.pin(key)).setEnabled(key in pins or len(pins)<9)
         idle = not self.worker and not self.tool_job.current
+        folders = menu.addMenu('目录继承')
+        folders.setEnabled(idle)
+        folders.addAction('添加目录…',lambda:self.set_folder_tag(key))
+        for path, in self.library.db.execute('SELECT path FROM folders WHERE tag=? ORDER BY path',(key,)):
+            folders.addAction('移除 · '+path,lambda checked=False,name=path:self.set_folder_tag(key,name))
         menu.addAction('设置文件名规则…', lambda: self.rule(key)).setEnabled(idle)
         menu.addAction('合并到其他标签…', lambda: self.combine(key)).setEnabled(len(self.tags)>1 and idle)
         menu.addAction('批量替换标签名…', self.rename_many)
@@ -848,7 +995,7 @@ class Window(Ui.QMainWindow):
         self.statusBar().showMessage('已为 %d 个文件添加「%s」' % (len(rows),self.tags[key]['name']), 3500)
 
     def update_files(self, rows, add=(), remove=(), star=None):
-        if self.updating or self.closing:
+        if self.updating or self.closing or not rows or (star is None and not add and not remove):
             return
         self.save_note()
         ids = [row['id'] for row in rows]
@@ -868,7 +1015,8 @@ class Window(Ui.QMainWindow):
             self.edited.update(ids)
         for row in rows:
             before = row['tags']
-            after = (before | add) - remove
+            row['direct'] = (row['direct'] | add) - remove
+            after = row['direct'] | row['inherited']
             if not row['missing']:
                 self.tag_counts.update(after - before)
                 self.tag_counts.subtract(before - after)
@@ -878,9 +1026,8 @@ class Window(Ui.QMainWindow):
             row['tags'] = after
             if star is not None:
                 row['starred'] = int(star)
-        for key in add | remove:
-            if key in self.tag_list.nodes:
-                self.tag_list.nodes[key].setText(0, '%s    %d' % (self.tags[key]['name'],self.tag_counts[key]))
+        if add or remove:
+            self.show_tags()
         for number in (1,2):
             self.views.item(number).setText('%s     %d' % (VIEWS[number],self.counts[number]))
         if self.filters or self.view in (1,2) or self.search.text() or self.query_job.current:
@@ -912,7 +1059,7 @@ class Window(Ui.QMainWindow):
         layout.addWidget(search)
         layout.addWidget(choices)
         original = {}
-        totals = Counter(key for row in rows for key in row['tags'])
+        totals = Counter(key for row in rows for key in row['direct'])
 
         def add_item(key, checked=False):
             tag = self.tags[key]
@@ -1099,6 +1246,7 @@ class Window(Ui.QMainWindow):
                            options=[combo.currentIndex() for combo in (self.kind,self.days,self.sort,self.logic)],
                            fulltext=self.fulltext)
         self.library.configure('filters', saved)
+        self.smart_folders()
         self.cloud.changed()
 
     def apply_filter(self, state):
@@ -1119,11 +1267,16 @@ class Window(Ui.QMainWindow):
         if accepted:
             del saved[name]
             self.library.configure('filters', saved)
+            self.smart_folders()
             self.cloud.changed()
 
     def menu(self):
         menu = Ui.QMenu(self)
         menu.addAction('打开其他资料库…', self.choose)
+        dark = menu.addAction('深色模式')
+        dark.setCheckable(True)
+        dark.setChecked(bool(Ui.QApplication.instance().property('dark')))
+        dark.toggled.connect(self.theme)
         watch = menu.addAction('监听目录变化')
         watch.setCheckable(True)
         watch.setChecked(self.library.option('watch',False))
@@ -1134,6 +1287,8 @@ class Window(Ui.QMainWindow):
         grid.toggled.connect(self.listing.grid)
         idle = not self.worker and not self.tool_job.current
         body = menu.addMenu('正文检索')
+        menu.addAction('撤销上次贴标',self.undo_tags).setEnabled(idle and bool(
+            self.library.db.execute('SELECT 1 FROM undo_links LIMIT 1').fetchone()))
         include = body.addAction('搜索包含正文')
         include.setCheckable(True)
         include.setChecked(self.fulltext)
@@ -1145,7 +1300,7 @@ class Window(Ui.QMainWindow):
         if self.tool_job.current:
             menu.addAction('停止后台任务', self.stop_tool)
         saved = menu.addMenu('常用筛选')
-        saved.addAction('保存当前筛选…', self.save_filter).setEnabled(self.only_ids is None)
+        saved.addAction('保存当前筛选…', self.save_filter).setEnabled(self.only_ids is None and self.view!=4)
         states = self.library.option('filters', {})
         if states:
             saved.addAction('删除筛选…', self.remove_filter)
@@ -1158,6 +1313,11 @@ class Window(Ui.QMainWindow):
         menu.addAction('导出当前结果为 CSV…', lambda: self.output(True)).setEnabled(idle)
         menu.addAction('备份全库标签和备注…', lambda: self.output(False)).setEnabled(idle)
         menu.addAction('合并 JSON 备份…', self.restore).setEnabled(idle)
+        history = menu.addMenu('本机恢复点')
+        history.addAction('立即备份',self.backup_local).setEnabled(idle)
+        for path in recovery_files(self.library):
+            title = datetime.fromtimestamp(path.stat().st_mtime).strftime('%Y-%m-%d %H:%M:%S')
+            history.addAction(title,lambda checked=False,item=path:self.recover_local(item)).setEnabled(idle)
         self.cloud.menu(menu,idle)
         exchange = menu.addMenu('跨设备共享')
         exchange.addAction('发布到共享目录…',self.publish).setEnabled(idle)
@@ -1207,6 +1367,9 @@ class Window(Ui.QMainWindow):
             library = Library(root)
             try:
                 counts = change(library)
+                if title not in ('批量贴标','批量星标'):
+                    with library.db:
+                        library.db.execute('DELETE FROM undo_links')
                 return counts, library.files()
             finally:
                 library.db.close()
@@ -1224,6 +1387,7 @@ class Window(Ui.QMainWindow):
             self.model.reset([], {})
             self.note_row = None
             self.accept_rows(rows)
+            self.backup_timer.start()
             if not cloud:
                 self.cloud.changed()
             if isinstance(counts,str):
@@ -1247,7 +1411,10 @@ class Window(Ui.QMainWindow):
 
     def closeEvent(self, event):
         self.save_note()
+        if not self.closing and self.backup_timer.isActive() and not self.worker:
+            self.backup_local()
         self.closing = True
+        self.backup_timer.stop()
         self.cloud.reset()
         self.setEnabled(False)
         self.listing.stop_images()
@@ -1282,9 +1449,29 @@ def main():
     app.setStyle('Fusion')
     app.setStyleSheet(STYLE)
     sys.excepthook = report_error
+    quick = sys.argv[1:] == ['--search']
+    endpoint = 'qianyu-' + uuid.uuid5(uuid.NAMESPACE_URL,str(Path.home())).hex
+    server = QtNetwork.QLocalServer(app)
+    server.setSocketOptions(QtNetwork.QLocalServer.UserAccessOption)
+    if quick:
+        client = QtNetwork.QLocalSocket()
+        client.connectToServer(endpoint)
+        if client.waitForConnected(400):
+            client.disconnectFromServer()
+            return 0
+        if client.error() == QtNetwork.QLocalSocket.ConnectionRefusedError:
+            server.removeServer(endpoint)
     folder = Path(sys.argv[1]) if len(sys.argv) == 2 else None
-    window = Window(folder if folder and folder.is_dir() else None)
+    window = Window(folder if not quick and folder and folder.is_dir() else None)
+    def activate():
+        while server.hasPendingConnections():
+            server.nextPendingConnection().deleteLater()
+        window.quick_search()
+    server.newConnection.connect(activate)
+    server.listen(endpoint)
     window.show()
+    if quick:
+        window.quick_search()
     result = app.exec_()
     Core.QThreadPool.globalInstance().waitForDone()
     return result
