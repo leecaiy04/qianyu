@@ -16,6 +16,15 @@ from widgets import (ACCENT, BASE, MUTED, STYLE, FilePainter, Files, TagEditor, 
 VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件']
 
 
+def needs_confirmation(path):
+    if os.name == 'nt':
+        return path.suffix.lower() in {
+            '.exe', '.com', '.bat', '.cmd', '.ps1', '.msi', '.msp', '.vbs', '.vbe', '.js',
+            '.jse', '.wsf', '.wsh', '.scr', '.pif', '.hta', '.reg', '.lnk', '.url', '.cpl', '.jar',
+        }
+    return path.suffix.lower() in ('.desktop','.sh','.run','.appimage','.exe') or os.access(path, os.X_OK)
+
+
 class Scanner(Core.QThread):
     progress = Core.pyqtSignal(int)
 
@@ -531,8 +540,8 @@ class Window(Ui.QMainWindow):
         path = self.safe_path(row)
         if folder:
             path = path.parent
-        elif path.suffix.lower() in ('.desktop','.sh','.run','.appimage','.exe') or os.access(path, os.X_OK):
-            if not self.confirm('这是可执行文件，仍要打开吗？\n' + path.name):
+        elif needs_confirmation(path):
+            if not self.confirm('打开此文件可能会运行程序，仍要继续吗？\n' + path.name):
                 return
         if not Gui.QDesktopServices.openUrl(Core.QUrl.fromLocalFile(str(path))):
             raise OSError('无法打开文件，请检查默认应用。')

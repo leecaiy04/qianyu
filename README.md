@@ -1,6 +1,14 @@
 # 签屿 1.0.0
 
-面向统信 UOS 桌面的本地文件标签管理器。每个文件夹是一套独立资料库。签屿把标签、星标、备注存入本机 SQLite，不移动原文件、不改名、不在资料库里写入标签文件，不需要账号或常驻服务。文件在外部应用中打开后的操作由该应用负责。
+面向统信 UOS 和 Windows 的本地文件标签管理器。每个文件夹是一套独立资料库。签屿把标签、星标、备注存入本机 SQLite，不移动原文件、不改名、不在资料库里写入标签文件，不需要账号或常驻服务。文件在外部应用中打开后的操作由该应用负责。
+
+## 在 Windows 上启动
+
+从 GitHub Actions 下载 `qianyu-windows-x64-` 开头的构建产物，解压后双击 `Qianyu-1.0.0-windows-x64.exe`。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.0.0-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
+
+索引在 `%LOCALAPPDATA%\Qianyu`，不会跟随 EXE 移动。跨系统迁移时在旧库导出 JSON，复制原文件并保持目录结构不变，在新系统打开库扫描后合并 JSON。路径使用 `/` 保存，两端文件名大小写应保持一致。两套系统不直接共享 SQLite 文件。
+
+从源码构建时，在 Windows x64 使用 Python 3.12 的独立虚拟环境，依次运行 `python -m pip install -r packaging/windows-requirements.txt` 和 `python packaging/windows.py`，产物位于 `dist/windows/`。
 
 ## 在 UOS 上启动
 

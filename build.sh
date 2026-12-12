@@ -18,4 +18,5 @@ chmod 755 "$pkg" "$pkg/DEBIAN"
 mkdir -p dist
 dpkg-deb --build --root-owner-group -Zxz "$pkg" "dist/qianyu_${version}_all.deb"
 tar -czf "dist/qianyu-${version}-source.tar.gz" --transform='s,^,qianyu/,' \
+    --exclude='__pycache__' \
     --mode='u+rwX,go+rX,go-w' main.py library.py widgets.py qianyu.svg icons packaging build.sh README.md RESEARCH.md

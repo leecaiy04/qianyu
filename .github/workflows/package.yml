@@ -11,6 +11,7 @@ permissions:
 
 jobs:
   package:
+    name: UOS and source
     if: github.server_url == 'https://github.com'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -38,4 +39,75 @@ jobs:
         with:
           name: qianyu-${{ github.sha }}
           path: dist/
+          if-no-files-found: error
+
+  windows:
+    name: Windows x64
+    if: github.server_url == 'https://github.com'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: '3.12'
+          architecture: x64
+      - name: Install build dependencies
+        run: python -m pip install --only-binary=:all: -r packaging/windows-requirements.txt
+      - name: Verify Windows paths and metadata migration
+        shell: python
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          import os, tempfile
+          from pathlib import Path
+          from library import Library, scan
+          from main import needs_confirmation
+          with tempfile.TemporaryDirectory() as folder:
+              root = Path(folder)
+              os.environ['LOCALAPPDATA'] = str(root / 'data')
+              relative = '项目 A/记录#跟进#$STARRED.txt'
+              for name in ['原件', '副本']:
+                  path = root / name / relative
+                  path.parent.mkdir(parents=True)
+                  path.touch()
+                  assert not needs_confirmation(path) and needs_confirmation(path.with_suffix('.exe'))
+                  library = Library(root / name)
+                  library.sync(scan(library.root))
+                  if name == '原件':
+                      assert library.import_taglyst() == (1, 0)
+                      library.note(library.files()[0]['id'], '样例')
+                      library.backup(root / 'backup.json')
+                  else:
+                      assert library.restore(root / 'backup.json') == (1, 0)
+                      row = library.files()[0]
+                      assert row['path'] == relative and row['note'] == '样例'
+                      assert row['starred'] and row['tags']
+                  library.db.close()
+      - name: Build standalone executable
+        run: python packaging/windows.py
+      - name: Check packaged desktop startup
+        shell: pwsh
+        run: |
+          $exe = Get-Item dist/windows/*.exe
+          $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/签屿 验证"
+          $process = Start-Process $exe.FullName -WorkingDirectory $folder.FullName -PassThru
+          $deadline = (Get-Date).AddSeconds(60)
+          do {
+            Start-Sleep -Milliseconds 500
+            if ($process.HasExited) { throw 'Application exited before showing a window' }
+            $window = Get-Process -Name $exe.BaseName | Where-Object {
+              $_.Path -eq $exe.FullName -and $_.MainWindowTitle -like '*签屿*文件标签管理*'
+            } | Select-Object -First 1
+          } until ($window -or (Get-Date) -gt $deadline)
+          if (!$window) { throw 'Main window not found' }
+          if (!$window.CloseMainWindow() -or !$process.WaitForExit(20000) -or $process.ExitCode -ne 0) {
+            throw 'Application did not exit cleanly'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: qianyu-windows-x64-${{ github.sha }}
+          path: dist/windows/
           if-no-files-found: error

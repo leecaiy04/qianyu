@@ -45,12 +45,12 @@ QScrollBar:vertical { background:transparent; width:8px; }
 QScrollBar::handle:vertical {background:#ccd7de; border-radius:4px; min-height:24px;}
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
 QToolTip {background:#273c4c;color:white;border:none;padding:4px;}
-'''.replace('@arrow', str(BASE / 'icons/chevron-down.svg'))
+'''.replace('@arrow', '"' + (BASE / 'icons/chevron-down.svg').as_posix() + '"')
 
 
 @lru_cache(maxsize=128)
 def icon(name, color=MUTED, filled=False):
-    raw = (BASE / 'icons' / (name + '.svg')).read_text().replace('currentColor', color)
+    raw = (BASE / 'icons' / (name + '.svg')).read_text(encoding='utf8').replace('currentColor', color)
     if filled:
         raw = raw.replace('fill="none"', 'fill="%s"' % color)
     surface = Gui.QPixmap(64, 64)

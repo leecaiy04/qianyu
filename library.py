@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import stat
 import time
 
 
@@ -20,6 +21,8 @@ EXTENSIONS = {ext: kind for kind, names in TYPES.items() for ext in names.split(
 
 
 def data_dir():
+    if os.name == 'nt':
+        return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Qianyu'
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qianyu"
 
 
@@ -40,11 +43,17 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None):
                     try:
                         item.name.encode("utf8")
                         path = Path(item.path)
+                        if os.name == 'nt':
+                            attributes = item.stat(follow_symlinks=False).st_file_attributes
+                            if attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
+                                continue
+                            if item.is_dir(follow_symlinks=False) and attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                                continue
                         if item.is_dir(follow_symlinks=False) and path != excluded:
                             folders.append(path)
                         elif item.is_file(follow_symlinks=False):
-                            info = item.stat(follow_symlinks=False)
-                            entries[str(path.relative_to(root))] = (
+                            info = path.stat() if os.name == 'nt' else item.stat(follow_symlinks=False)
+                            entries[path.relative_to(root).as_posix()] = (
                                 str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
                             if len(entries) % 500 == 0:
                                 progress(len(entries))
@@ -71,7 +80,7 @@ class Library:
         self.root = Path(folder).resolve()
         home = data_dir()
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        digest = hashlib.sha256(os.fsencode(self.root)).hexdigest()
+        digest = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
         self.db = sqlite3.connect(str(home / (digest + ".sqlite3")))
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
