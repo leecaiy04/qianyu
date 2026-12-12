@@ -61,13 +61,15 @@ jobs:
         shell: python
         env:
           PYTHONPATH: ${{ github.workspace }}
+          PYTHONIOENCODING: utf-8
         run: |
           import os, tempfile
+          from contextlib import ExitStack
           from pathlib import Path
           from library import Library, scan
           from documents import index_documents, search_documents
           from main import needs_confirmation
-          with tempfile.TemporaryDirectory() as folder:
+          with tempfile.TemporaryDirectory() as folder, ExitStack() as connections:
               root = Path(folder)
               os.environ['LOCALAPPDATA'] = str(root / 'data')
               relative = '项目 A/记录#跟进#$STARRED.txt'
@@ -77,6 +79,7 @@ jobs:
                   path.write_text('项目预算', encoding='utf8')
                   assert not needs_confirmation(path) and needs_confirmation(path.with_suffix('.exe'))
                   library = Library(root / name)
+                  connections.callback(library.db.close)
                   library.sync(scan(library.root))
                   index_documents(library.root, library.database, lambda: False, print)
                   assert search_documents(library.database, ['预算'], lambda: False)
@@ -89,7 +92,6 @@ jobs:
                       row = library.files()[0]
                       assert row['path'] == relative and row['note'] == '样例'
                       assert row['starred'] and row['tags']
-                  library.db.close()
       - name: Build standalone executable
         run: python packaging/windows.py
       - name: Check packaged desktop startup
