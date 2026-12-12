@@ -1,0 +1,270 @@
+from functools import lru_cache
+from pathlib import Path
+from datetime import datetime
+import zipfile
+from xml.etree import ElementTree
+
+from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui
+from PyQt5.QtCore import Qt
+from PyQt5.QtSvg import QSvgRenderer
+
+from library import COLORS
+
+BASE = Path(__file__).resolve().parent
+ACCENT = '#007d70'
+MUTED = '#65758a'
+INK = '#223347'
+STYLE = '''
+QWidget { color:#233449; font-size:14px; }
+QMainWindow, QDialog, #middle, #detail, QScrollArea, QAbstractItemView {background:white;}
+#rail, #rail QListWidget { background:#f4f7fa; }
+#rail { border-right:1px solid #e4eaf0; }
+#detail { border-left:1px solid #e4eaf0; }
+QLineEdit, QPlainTextEdit, QComboBox { padding:6px 9px; background:white;
+    border:1px solid #dce3e9; border-radius:6px; selection-background-color:#138775; }
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border-color:#32a997; }
+QComboBox::drop-down { border:none; width:23px; }
+QComboBox::down-arrow {image:url(@arrow); width:13px; height:13px;}
+QComboBox { padding-right:22px; min-height:20px; }
+QPushButton { background:white; padding:6px 12px; border-radius:6px; border:1px solid #dce3e9; min-height:20px; }
+QPushButton:hover, QPushButton:checked { background:#e5f3f0; border-color:#b3ded6; }
+QPushButton#main { background:#007d70; color:white; border:1px solid #007d70; }
+QPushButton#main:hover {background:#006c60;}
+QPushButton#flat { padding:5px; background:transparent; border:none; }
+QPushButton#flat:hover { background:#e4ecef; }
+QPushButton:disabled, QPushButton#main:disabled { color:#8e9ba9; background:#eef1f4; border-color:#eef1f4; }
+QListView, QScrollArea {border:none;outline:none;}
+QListWidget::item {padding:7px 6px; border-radius:5px;}
+QListWidget::item:hover {background:#eaf0f5;}
+QListWidget::item:selected {background:#d9efeb;color:#006c60;}
+QMenu {background:white; padding:5px;border:1px solid #dce3e9;}
+QMenu::item {padding:7px 26px 7px 14px;}
+QMenu::item:selected {background:#e4f4f1;}
+QMenu::separator {height:1px;background:#e1e7ed;margin:5px;}
+QScrollBar:vertical { background:transparent; width:8px; }
+QScrollBar::handle:vertical {background:#ccd7de; border-radius:4px; min-height:24px;}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
+QToolTip {background:#273c4c;color:white;border:none;padding:4px;}
+'''.replace('@arrow', str(BASE / 'icons/chevron-down.svg'))
+
+
+@lru_cache(maxsize=128)
+def icon(name, color=MUTED, filled=False):
+    raw = (BASE / 'icons' / (name + '.svg')).read_text().replace('currentColor', color)
+    if filled:
+        raw = raw.replace('fill="none"', 'fill="%s"' % color)
+    surface = Gui.QPixmap(64, 64)
+    surface.fill(Qt.transparent)
+    painter = Gui.QPainter(surface)
+    QSvgRenderer(raw.encode()).render(painter)
+    painter.end()
+    return Gui.QIcon(surface)
+
+
+def label(text, size=14, color=INK, bold=False):
+    widget = Ui.QLabel()
+    widget.setTextFormat(Qt.PlainText)
+    widget.setText(text)
+    widget.setStyleSheet('color:%s;font-size:%dpx;font-weight:%s;' %
+                          (color, size, 'bold' if bold else 'normal'))
+    return widget
+
+
+def button(symbol, tip, action, text='', primary=False):
+    widget = Ui.QPushButton(text)
+    widget.setToolTip(tip)
+    widget.setAccessibleName(tip)
+    widget.setIcon(icon(symbol, 'white' if primary else MUTED))
+    widget.setIconSize(Core.QSize(17, 17))
+    widget.setObjectName('main' if primary else ('' if text else 'flat'))
+    widget.setCursor(Qt.PointingHandCursor)
+    widget.clicked.connect(lambda: action())
+    if not text:
+        widget.setFixedSize(32, 32)
+    return widget
+
+
+def line(*widgets):
+    layout = Ui.QHBoxLayout()
+    layout.setSpacing(7)
+    for widget in widgets:
+        if widget is None:
+            layout.addStretch()
+        else:
+            layout.addWidget(widget)
+    return layout
+
+
+def file_symbol(row):
+    ext = Path(row['name']).suffix.lower()
+    if ext == '.pdf':
+        return 'file-text', '#d34f4f'
+    if ext in ('.xls','.xlsx','.csv','.ods','.et'):
+        return 'file-spreadsheet', '#198661'
+    return {'图片': ('image', '#8058bd'), '文档': ('file-text', '#3874cd'),
+            '视频': ('video', '#b74f8c'), '音频': ('music','#268490'),
+            '压缩包': ('archive','#ae6919')}.get(row['kind'], ('file', MUTED))
+
+
+def modified(row):
+    return datetime.fromtimestamp(row['modified'] / 1e9).strftime('%Y-%m-%d')
+
+
+def file_size(size):
+    for unit in ['B', 'KB', 'MB', 'GB', 'TB']:
+        if size < 1024 or unit == 'TB':
+            return ('%d B' % size) if unit == 'B' else ('%.1f %s' % (size, unit))
+        size /= 1024
+
+
+class Files(Core.QAbstractListModel):
+    def __init__(self):
+        super().__init__()
+        self.rows = []
+        self.tags = {}
+
+    def reset(self, rows, tags):
+        self.beginResetModel()
+        self.rows, self.tags = rows, tags
+        self.endResetModel()
+
+    def rowCount(self, parent=Core.QModelIndex()):
+        return 0 if parent.isValid() else len(self.rows)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid():
+            row = self.rows[index.row()]
+            if role == Qt.DisplayRole:
+                return row['name']
+            if role == Qt.ToolTipRole:
+                return row['path'] + '\n' + ' · '.join(self.tags[key]['name'] for key in row['tags'])
+        return None
+
+
+class FilePainter(Ui.QStyledItemDelegate):
+    def sizeHint(self, option, index):
+        return Core.QSize(100, 66)
+
+    def paint(self, painter, option, index):
+        painter.save()
+        area = option.rect
+        width = area.width()
+        painter.translate(area.topLeft())
+        painter.setRenderHint(Gui.QPainter.Antialiasing)
+        model = index.model()
+        row = model.rows[index.row()]
+        if option.state & Ui.QStyle.State_Selected:
+            painter.fillRect(0, 0, width, 66, Gui.QColor('#e7f5f2'))
+            painter.fillRect(0, 0, 3, 66, Gui.QColor(ACCENT))
+        elif option.state & Ui.QStyle.State_MouseOver:
+            painter.fillRect(0, 0, width, 66, Gui.QColor('#f7f9fb'))
+        painter.fillRect(13, 65, width - 24, 1, Gui.QColor('#ebeff3'))
+        symbol, color = file_symbol(row)
+        icon(symbol, color).paint(painter, 12, 20, 25, 25)
+        font = Gui.QFont(option.font)
+
+        def text(value, left, top, length, tint, size=12, alignment=Qt.AlignLeft):
+            font.setPixelSize(size)
+            painter.setFont(font)
+            painter.setPen(Gui.QColor(tint))
+            painter.drawText(Core.QRect(left, top, length, 22), alignment | Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(value, Qt.ElideMiddle, length))
+
+        edge = width - (134 if width > 525 else 44)
+        start = int(edge * .63) if width > 420 else edge
+        text(row['name'], 48, 11, start - 57, INK, 14)
+        parent = str(Path(row['path']).parent)
+        text((parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),
+             48, 33, start - 57, MUTED)
+        keys = sorted(row['tags'])
+        for position, key in enumerate(keys):
+            available = edge - start
+            if available < 52:
+                if available >= 23:
+                    text('+' + str(len(keys) - position), start, 22, available, MUTED)
+                break
+            tag = model.tags[key]
+            length = min(available - (30 if position + 1 < len(keys) else 0),
+                         painter.fontMetrics().boundingRect(tag['name']).width() + 19, 105)
+            if length < 38 and position + 1 < len(keys):
+                text('+' + str(len(keys) - position), start, 22, available, MUTED)
+                break
+            color = Gui.QColor(COLORS[tag['color']])
+            color.setAlpha(23)
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(color)
+            painter.drawRoundedRect(start, 21, length, 24, 5, 5)
+            text(tag['name'], start + 5, 22, length - 10, COLORS[tag['color']], 12, Qt.AlignHCenter)
+            start += length + 6
+        if width > 525:
+            text(modified(row), edge + 6, 22, 85, MUTED)
+        icon('star', '#df9418' if row['starred'] else '#becad4', bool(row['starred'])).paint(
+            painter, width - 30, 24, 17, 17)
+        painter.restore()
+
+
+def preview(path, row, width):
+    if row['kind'] == '图片' and path.suffix.lower() in ('.jpg','.jpeg','.bmp','.png','.gif','.webp'):
+        reader = Gui.QImageReader(str(path))
+        size = reader.size()
+        if size.isValid() and 0 < size.width() * size.height() <= 30000000:
+            reader.setAutoTransform(True)
+            reader.setScaledSize(size.scaled(width, 176, Qt.KeepAspectRatio))
+            image = reader.read()
+            if not image.isNull():
+                return Gui.QPixmap.fromImage(image)
+    if path.suffix.lower() in ('.txt','.md','.log','.csv','.json','.yaml','.ini','.py','.xml','.rst','.sql','.html'):
+        with path.open('rb') as source:
+            sample = source.read(8192)
+        try:
+            return sample.decode('utf-8-sig')
+        except UnicodeError:
+            return sample.decode('gb18030', errors='replace')
+    if path.suffix.lower() in ('.docx', '.odt', '.xlsx') and row['size'] < 24000000:
+        entry = {'.docx':'word/document.xml', '.odt':'content.xml', '.xlsx':'xl/sharedStrings.xml'}[path.suffix.lower()]
+        with zipfile.ZipFile(path) as archive:
+            if archive.getinfo(entry).file_size < 3000000:
+                data = archive.read(entry)
+                if b'<!' not in data and b'\0' not in data:
+                    root = ElementTree.fromstring(data)
+                    return '\n'.join(''.join(node.itertext()) for node in root.iter()
+                                     if node.tag.endswith(('}p','}si')))[:8192]
+    return None
+
+
+class TagEditor(Ui.QDialog):
+    def __init__(self, parent, selected):
+        super().__init__(parent)
+        self.setWindowTitle('编辑标签' if selected else '新建标签')
+        self.setMinimumWidth(360)
+        form = Ui.QFormLayout(self)
+        form.setContentsMargins(22, 22, 22, 22)
+        form.setVerticalSpacing(14)
+        self.name = Ui.QLineEdit(selected.get('name',''))
+        self.name.setMaxLength(120)
+        self.group = Ui.QComboBox()
+        self.group.setEditable(True)
+        self.group.addItems(sorted({tag['category'] for tag in parent.tags.values()}))
+        self.group.setEditText(selected.get('category',''))
+        self.aliases = Ui.QLineEdit(selected.get('aliases',''))
+        self.colors = Ui.QButtonGroup(self)
+        palette = Ui.QHBoxLayout()
+        for number, (key, color) in enumerate(COLORS.items()):
+            chip = Ui.QPushButton()
+            chip.setFixedSize(30, 30)
+            chip.setCheckable(True)
+            chip.setToolTip(['蓝','绿','橙','紫','红','灰','黑'][number])
+            chip.setStyleSheet('QPushButton { background:%s; border:3px solid white; border-radius:15px; padding:0; }'
+                               'QPushButton:checked {border:3px solid #a9c7d4;}' % color)
+            self.colors.addButton(chip, number)
+            chip.setChecked(selected.get('color','blue') == key)
+            palette.addWidget(chip)
+        form.addRow('名称', self.name)
+        form.addRow('分组', self.group)
+        form.addRow('别名', self.aliases)
+        form.addRow('颜色', palette)
+        form.addRow(line(None, button('x','取消',self.reject,'取消'), button('check','保存',self.accept,'保存',True)))
+        self.name.returnPressed.connect(self.accept)
+
+    def values(self):
+        return (self.name.text(), self.group.currentText(), list(COLORS)[self.colors.checkedId()], self.aliases.text())

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=签屿
+Name[en]=Qianyu
+GenericName=文件标签管理器
+Comment=以标签、星标和备注整理本地文件
+Exec=/usr/bin/qianyu
+Icon=qianyu
+Terminal=false
+Categories=Utility;FileTools;
+Keywords=标签;文件;资料库;tag;
