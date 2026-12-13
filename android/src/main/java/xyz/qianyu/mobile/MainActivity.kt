@@ -15,6 +15,8 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val worker = Executors.newSingleThreadExecutor()
+    private val documents by lazy { Documents(applicationContext) }
+    private var rules = emptyMap<String,Set<String>>()
     private val prefs by lazy { getSharedPreferences("qianyu",MODE_PRIVATE) }
     private var account = "local"
     private var cloud: Cloud? = null
@@ -59,12 +61,10 @@ class MainActivity : Activity() {
         val header=row()
         header.addView(ImageView(this).apply { setImageResource(R.drawable.logo) })
         header.flex(TextView(this).apply { text="  签屿"; textSize=22f; setTypeface(typeface,1) })
-        sync=tool(R.drawable.refresh,"同步并刷新目录") { if (cloud==null) connect() else synchronize() }
-        add=tool(R.drawable.folder_plus,"添加本机文件") {
-            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
-            },1)
+        sync=tool(R.drawable.refresh,"刷新资料库") {
+            if (account=="local") refreshTrees() else if (cloud==null) connect() else synchronize()
         }
+        add=tool(R.drawable.folder_plus,"添加文件或目录",::pick)
         header.addView(add)
         header.addView(sync)
         header.addView(tool(R.drawable.more,"资料库设置") { settings() })
@@ -92,7 +92,7 @@ class MainActivity : Activity() {
         val empty=column().apply { gravity=Gravity.CENTER }
         val emptyLabel=TextView(this).apply { textSize=17f; gravity=Gravity.CENTER }
         empty.addView(emptyLabel)
-        empty.addView(Button(this).apply { text="添加本机文件"; setOnClickListener { add.performClick() } })
+        empty.addView(Button(this).apply { text="添加本机文件或目录"; setOnClickListener { if (!busy) pick() } })
         empty.addView(Button(this).apply { text="连接 Nextcloud"; setOnClickListener { if (!busy) connect() } })
         body.addView(empty)
         list.emptyView=empty
@@ -104,12 +104,11 @@ class MainActivity : Activity() {
                 val entry=getItem(position)
                 val view=recycled ?: layoutInflater.inflate(android.R.layout.simple_list_item_2,parent,false)
                 view.findViewById<TextView>(android.R.id.text1).apply {
-                    text=(if (entry.star) "★  " else "") + entry.path.substringAfterLast('/')
+                    text=(if (entry.star) "★  " else "") + entry.title
                     textSize=16f; maxLines=2
                 }
                 view.findViewById<TextView>(android.R.id.text2).apply {
-                    val parentPath=if (entry.uri.isBlank()) entry.path.substringBeforeLast('/',"") else ""
-                    text=listOf(entry.tags.joinToString("  ") { "#$it" },parentPath,entry.note)
+                    text=listOf((entry.tags + entry.inherited).joinToString("  ") { "#$it" },entry.folder,entry.note)
                         .filter { it.isNotBlank() }.joinToString("  ·  ").ifEmpty { "未贴标签" }
                     maxLines=2; textSize=13f
                 }
@@ -129,7 +128,28 @@ class MainActivity : Activity() {
         layout.isFocusableInTouchMode=true
         layout.requestFocus()
         emptyLabel.text="暂无匹配文件"
-        refresh()
+        val incoming = if (state==null) runCatching { sharedFiles(intent) }.getOrDefault(emptyList()) else emptyList()
+        if (incoming.isEmpty()) refresh() else {
+            AlertDialog.Builder(this).setTitle("导入 ${incoming.size} 个文件？")
+                .setMessage("副本保存在本机分享收件箱，不上传到 Nextcloud。")
+                .setPositiveButton("导入") { _,_ ->
+                    account="local"
+                    refresh { documents.importShared(incoming,it) }
+                }.setNegativeButton("取消") { _,_ -> finish() }.setOnCancelListener { finish() }.show()
+        }
+    }
+
+    private fun pick() {
+        AlertDialog.Builder(this).setTitle("添加到本机").setItems(arrayOf("选择文件","选择目录")) { _,index ->
+            if (index==0) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
+            },1) else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3)
+        }.show()
+    }
+
+    private fun refreshTrees() {
+        val trees=prefs.getStringSet("trees",emptySet()).orEmpty()
+        refresh { library -> trees.forEach { documents.scan(Uri.parse(it),library) } }
     }
 
     private fun refresh(action: ((Library) -> Unit)? = null) {
@@ -142,22 +162,25 @@ class MainActivity : Activity() {
         val selected=account
         val local=selected=="local"
         add.visibility=if (local) View.VISIBLE else View.GONE
-        sync.visibility=if (local) View.GONE else View.VISIBLE
+        sync.visibility=if (local && prefs.getStringSet("trees",emptySet()).orEmpty().isEmpty()) View.GONE else View.VISIBLE
         val source=if (local) "本机" else if (cloud==null) "Nextcloud 离线" else "Nextcloud"
         status.text="$source · 处理中"
         worker.execute {
             var error: String?=null
             var pending=0
+            var folders=emptyMap<String,Set<String>>()
             val result=runCatching {
                 Library(applicationContext,selected).use { library ->
                     try { action?.invoke(library) } catch (failure: Exception) { error=failure.message ?: "操作失败" }
                     pending=library.pending()
+                    folders=library.folders()
                     library.search(query,starred,offset)
                 }
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 busy=false
+                rules=folders
                 progress.visibility=View.INVISIBLE
                 error?.let { message(it) }
                 if (query!=search.query.toString() || star.isChecked!=starred) { reload.run(); return@runOnUiThread }
@@ -175,10 +198,17 @@ class MainActivity : Activity() {
 
     private fun settings() {
         val saved=prefs.getString("cloud",null)
-        val options=mutableListOf("本机文件","连接 Nextcloud…")
+        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
-            if (index==1) connect() else {
+            if (index==1) connect() else if (index==2) {
+                val paths=rules.keys.toList()
+                if (paths.isEmpty()) message("当前资料库没有目录标签") else {
+                    AlertDialog.Builder(this).setTitle("目录标签").setItems(paths.map { folderLabel(it) }.toTypedArray()) { _,position ->
+                        folderTags(paths[position])
+                    }.show()
+                }
+            } else {
                 cloud=null
                 account=if (index==0) "local" else saved!!
                 prefs.edit().putString("active",account).apply()
@@ -229,14 +259,68 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun folderLabel(path: String): String {
+        if (account!="local") return path.ifEmpty { "资料库根目录" }
+        return path.substringAfter('/',"")
+    }
+
+    private fun folderTags(path: String) {
+        val fields=form()
+        val labels=field(fields,"目录及子目录继承（仅此设备）",rules[path].orEmpty().joinToString("\n"))
+        labels.setSingleLine(false)
+        dialog(folderLabel(path),fields).setPositiveButton("保存") { _,_ ->
+            val tags=labels.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+            refresh { it.setFolder(path,tags) }
+        }.setNeutralButton("清除") { _,_ -> refresh { it.setFolder(path,emptySet()) } }.show()
+    }
+
+    private fun preview(entry: Entry) {
+        val content=FrameLayout(this)
+        content.addView(ProgressBar(this))
+        val box=AlertDialog.Builder(this).setTitle(entry.title).setView(content).setPositiveButton("关闭",null).show()
+        worker.execute {
+            val result=runCatching { documents.preview(entry) }
+            runOnUiThread {
+                if (!box.isShowing || isDestroyed) return@runOnUiThread
+                content.removeAllViews()
+                val image=result.getOrNull()?.image
+                if (image!=null) content.addView(ImageView(this).apply {
+                    adjustViewBounds=true; setImageBitmap(image)
+                }) else content.addView(ScrollView(this).apply {
+                    addView(TextView(this@MainActivity).apply {
+                        setPadding(dp(20),dp(12),dp(20),dp(12)); setTextIsSelectable(true)
+                        text=result.getOrNull()?.text ?: "无法预览，请用其他应用打开。"
+                    })
+                })
+            }
+        }
+    }
+
     private fun edit(entry: Entry) {
         val fields=form()
+        val local=entry.uri.isNotBlank()
+        val actions=row()
+        if (local) actions.flex(Button(this).apply { text="预览"; setOnClickListener { preview(entry) } })
+        if (!local || entry.folder.isNotBlank()) actions.flex(Button(this).apply {
+            text="目录标签"
+            setOnClickListener {
+                val parents=generateSequence(entry.directory) { path ->
+                    if (path.isEmpty() || local && '/' !in path.substringAfter('/',"")) null else path.substringBeforeLast('/',"")
+                }.toList()
+                AlertDialog.Builder(this@MainActivity).setTitle("选择目录").setItems(parents.map { folderLabel(it) }.toTypedArray()) { _,index ->
+                    folderTags(parents[index])
+                }.show()
+            }
+        })
+        fields.addView(actions)
+        if (entry.inherited.isNotEmpty()) fields.addView(TextView(this).apply {
+            text="继承：" + entry.inherited.joinToString("、")
+        })
         val tags=field(fields,"标签（每行一个）",entry.tags.joinToString("\n")).apply { setSingleLine(false); maxLines=5 }
         val note=field(fields,"备注",entry.note).apply { setSingleLine(false); maxLines=6 }
         val favorite=CheckBox(this).apply { text="星标"; isChecked=entry.star }
         fields.addView(favorite)
-        val local=entry.uri.isNotBlank()
-        dialog(if (local) entry.path.substringAfterLast('/') else entry.path,fields).setPositiveButton("保存") { _,_ ->
+        dialog(if (local) entry.title else entry.path,fields).setPositiveButton("保存") { _,_ ->
             val labels=tags.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
             val text=note.text.toString()
             val marked=favorite.isChecked
@@ -270,6 +354,16 @@ class MainActivity : Activity() {
                     } ?: "文件"
                     Entry(uri.toString().toByteArray().digest().take(16)+"/"+name,uri.toString())
                 },false)
+            }
+        } else if (code==3) {
+            val tree=data.data ?: return
+            account="local"; page=0
+            refresh { library ->
+                contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                documents.scan(tree,library)
+                val trees=prefs.getStringSet("trees",emptySet()).orEmpty() + tree.toString()
+                prefs.edit().putStringSet("trees",trees).apply()
+                runOnUiThread { sync.visibility=View.VISIBLE }
             }
         } else if (code==2) {
             val path=destination ?: return

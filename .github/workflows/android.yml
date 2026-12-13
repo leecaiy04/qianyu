@@ -36,17 +36,17 @@ jobs:
           name,body = library.db.execute('SELECT name,outbox FROM cloud_log').fetchone()
           (dest/name).write_bytes(body)
           PY
-      - name: Build and verify debug APK
+      - name: Build unsigned release and verify test APK
         run: |
           export JAVA_HOME="$JAVA_HOME_17_X64"
           curl -fsSL --retry 3 https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
           sum=b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06
           echo "$sum  $RUNNER_TEMP/gradle.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
-          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" --no-daemon -p android assembleDebug assembleDebugAndroidTest
+          "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" --no-daemon -p android assembleRelease assembleDebug assembleDebugAndroidTest
           mkdir -p dist/mobile
-          cp android/build/outputs/apk/debug/*.apk dist/mobile/Qianyu-1.5.0-alpha1.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify dist/mobile/*.apk
+          cp android/build/outputs/apk/release/*-unsigned.apk dist/mobile/Qianyu-1.5.0-alpha2-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify android/build/outputs/apk/debug/*.apk
           cd dist/mobile
           sha256sum *.apk > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
@@ -65,10 +65,10 @@ jobs:
           profile: pixel_6
           disable-animations: true
           script: |
-            adb install dist/mobile/*.apk
+            adb install android/build/outputs/apk/debug/*.apk
             adb install -t android/build/outputs/apk/androidTest/debug/*.apk
             adb shell am instrument -w xyz.qianyu.mobile.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
-            grep -F 'OK (1 test)' "$RUNNER_TEMP/results"
+            grep -F 'OK (3 tests)' "$RUNNER_TEMP/results"
             adb exec-out run-as xyz.qianyu.mobile cat files/name > dist/name
             adb exec-out run-as xyz.qianyu.mobile cat files/body > dist/body
       - name: Verify mobile batch on desktop

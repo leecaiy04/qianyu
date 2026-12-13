@@ -17,17 +17,40 @@ fun valid(path: String) = path.none { it == '\\' || it == '\u0000' } &&
 
 val batchName = Regex("qy1-[0-9]{15}-[a-f0-9]{32}-[a-f0-9]{64}\\.json")
 data class Entry(val path: String, val uri: String = "", val tags: Set<String> = emptySet(),
-                 val note: String = "", val star: Boolean = false)
+                 val note: String = "", val star: Boolean = false, val inherited: Set<String> = emptySet()) {
+    val directory get() = if (uri.isNotEmpty() && path.startsWith("inbox/")) "inbox/分享收件箱" else path.substringBeforeLast('/',"")
+    val title get() = path.substringAfterLast('/')
+    val folder get() = if (uri.isEmpty()) directory else directory.substringAfter('/',"")
+}
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 1) {
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 2) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
+        onUpgrade(db,1,2)
     }
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) = Unit
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
+    }
+
+    fun setFolder(directory: String, tags: Set<String>) = transaction { db ->
+        require(directory.isEmpty() || valid(directory))
+        require(tags.size<=128 && tags.all { it.isNotBlank() && it.length<=120 }) { "目录标签过长或过多" }
+        val prefix = if (directory.isEmpty()) "" else "$directory/"
+        db.execSQL("DELETE FROM folders WHERE prefix=?",arrayOf(prefix))
+        tags.forEach { db.execSQL("INSERT INTO folders VALUES(?,?)",arrayOf(prefix,it)) }
+    }
+
+    fun folders(): Map<String,Set<String>> {
+        val rules=mutableMapOf<String,MutableSet<String>>()
+        readableDatabase.rawQuery("SELECT prefix,tag FROM folders ORDER BY prefix,tag",null).use { rows ->
+            while (rows.moveToNext()) rules.getOrPut(rows.getString(0).removeSuffix("/")) { mutableSetOf() }.add(rows.getString(1))
+        }
+        return rules
+    }
 
     private fun transaction(work: (SQLiteDatabase) -> Unit) {
         val db = writableDatabase
@@ -38,8 +61,9 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         } finally { db.endTransaction() }
     }
 
-    fun index(entries: Sequence<Entry>, replace: Boolean) = transaction { db ->
+    fun index(entries: Sequence<Entry>, replace: Boolean, subtree: String? = null) = transaction { db ->
         if (replace) db.execSQL("DELETE FROM files")
+        if (subtree!=null) db.execSQL("DELETE FROM files WHERE instr(path,?)=1",arrayOf("$subtree/"))
         entries.forEach { db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?)", arrayOf(it.path,it.uri)) }
     }
 
@@ -64,8 +88,10 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         val where = StringBuilder("1")
         if (starred) where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='star' AND value IS NOT NULL)")
         for (word in query.split(' ').filter { it.isNotBlank() }.take(12)) {
-            where.append(" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state WHERE path=f.path AND value IS NOT NULL AND (instr(lower(tag),lower(?)) OR (kind='note' AND instr(lower(value),lower(?))))) )")
-            args.addAll(listOf(word,word,word))
+            where.append(""" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state
+                WHERE path=f.path AND value IS NOT NULL AND (instr(lower(tag),lower(?)) OR (kind='note' AND instr(lower(value),lower(?)))))
+                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND instr(lower(tag),lower(?))))""")
+            args.addAll(listOf(word,word,word,word))
         }
         val results = mutableListOf<Entry>()
         val sql = """SELECT f.path,f.uri,s.kind,s.tag,s.value FROM
@@ -84,7 +110,12 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 }
             }
         }
-        return results
+        val rules=folders()
+        if (rules.isEmpty()) return results
+        return results.map { entry ->
+            val inherited=rules.filterKeys { it.isEmpty() || entry.path.startsWith("$it/") }.values.flatten().toSet()
+            entry.copy(inherited=inherited)
+        }
     }
 
     private fun stamp(path: String, kind: String, tag: String) =
