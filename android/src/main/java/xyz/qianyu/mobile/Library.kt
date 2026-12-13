@@ -150,9 +150,36 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         buildList { while (rows.moveToNext()) add(rows.getString(0)) }
     }
 
-    fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null): List<Entry> {
+    fun directories(parent: String): List<String> {
+        if (account=="local" && parent.isEmpty()) {
+            val sql="""SELECT DISTINCT substr(path,1,instr(path,'/')) ||
+                substr(rest,1,instr(rest,'/')-1) AS folder FROM
+                (SELECT path,substr(path,instr(path,'/')+1) AS rest FROM files)
+                WHERE instr(rest,'/')>0 ORDER BY folder"""
+            return readableDatabase.rawQuery(sql,null).use { rows ->
+                buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+            }
+        }
+        if (parent=="inbox/分享收件箱") return emptyList()
+        val prefix=if (parent.isEmpty()) "" else "$parent/"
+        val bounds=if (parent.isEmpty()) "" else "AND path>=? AND path<?"
+        val args=mutableListOf(prefix)
+        if (parent.isNotEmpty()) args.addAll(listOf(prefix,"${parent}0"))
+        val sql="""SELECT DISTINCT substr(rest,1,instr(rest,'/')-1) AS child FROM
+            (SELECT substr(path,length(?)+1) AS rest FROM files WHERE 1 $bounds)
+            WHERE instr(rest,'/')>0 ORDER BY child"""
+        return readableDatabase.rawQuery(sql,args.toTypedArray()).use { rows ->
+            buildList { while (rows.moveToNext()) add(prefix+rows.getString(0)) }
+        }
+    }
+
+    fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null, directory: String=""): List<Entry> {
         val args = mutableListOf<String>()
         val where = StringBuilder("1")
+        if (directory.isNotEmpty()) {
+            where.append(" AND f.path>=? AND f.path<?")
+            args.addAll(listOf("$directory/","${directory}0"))
+        }
         if (starred) where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='star' AND value IS NOT NULL)")
         if (filter=="有备注") where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='note' AND value IS NOT NULL)")
         if (filter=="未贴标" || label!=null) {
@@ -196,6 +223,22 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
     private fun stamp(path: String, kind: String, tag: String) =
         scalar("SELECT stamp FROM state WHERE path=? AND kind=? AND tag=?",path,kind,tag) ?: ""
 
+    fun batch(entries: List<Entry>, tag: String, add: Boolean) {
+        require(entries.size in 1..100 && tag.isNotBlank() && tag.length<=120) { "请选择文件并填写有效标签" }
+        val changes=JSONArray()
+        for (entry in entries.distinctBy { it.path }) {
+            if ((tag in entry.tags)==add) continue
+            require(!add || entry.tags.size<128) { "有文件已达标签上限，未做修改" }
+            if (add && changes.length()==0 && scalar("SELECT value FROM state WHERE path=? AND kind='tag'",tag)==null) {
+                changes.put(JSONArray().put(JSONArray().put("tag").put(tag))
+                    .put(JSONArray().put("").put("blue").put("")).put(stamp(tag,"tag","")))
+            }
+            changes.put(JSONArray().put(JSONArray().put("link").put(entry.path).put(tag))
+                .put(if (add) true else JSONObject.NULL).put(stamp(entry.path,"link",tag)))
+        }
+        commitChanges(changes)
+    }
+
     fun edit(old: Entry, tags: Set<String>, note: String, star: Boolean) {
         require(note.length <= 32000 && tags.size <= 128 && tags.all { it.isNotBlank() && it.length <= 120 }) { "标签或备注过长" }
         val changes = JSONArray()
@@ -212,6 +255,10 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         for (tag in old.tags - tags) change("link",old.path,null,tag)
         if (note != old.note) change("note",old.path,note.ifEmpty { null })
         if (star != old.star) change("star",old.path,if (star) true else null)
+        commitChanges(changes)
+    }
+
+    private fun commitChanges(changes: JSONArray) {
         if (changes.length()==0) return
         val clock = scalar("SELECT max(name) FROM log")?.substring(4,19)?.toLong() ?: 0L
         val body = changes.toString().toByteArray()

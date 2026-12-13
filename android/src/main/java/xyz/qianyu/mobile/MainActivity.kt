@@ -30,6 +30,8 @@ class MainActivity : Activity() {
     private lateinit var filterButton: Button
     private var filter=""
     private var label: String?=null
+    private var directory=""
+    private var directoryAccount=""
     private var labels=emptyList<String>()
     private var destination: String? = null
     private var items = listOf<Entry>()
@@ -81,6 +83,7 @@ class MainActivity : Activity() {
             } else false
         }
         add=tool(R.drawable.folder_plus,"添加文件或目录",::pick)
+        header.addView(tool(android.R.drawable.ic_menu_agenda,"按目录筛选") { chooseDirectory(directory) })
         header.addView(add)
         header.addView(sync)
         header.addView(tool(R.drawable.more,"资料库设置") { settings() })
@@ -151,6 +154,10 @@ class MainActivity : Activity() {
                 return view
             }
         }
+        list.setOnItemLongClickListener { _,_,index,_ ->
+            if (!busy && !scanning) batchPicker(index)
+            true
+        }
         list.setOnItemClickListener { _,_,index,_ ->
             if (scanning) message("扫描完成后可编辑") else if (!busy) edit(items[index])
         }
@@ -196,6 +203,74 @@ class MainActivity : Activity() {
                 type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
             },1) else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT_TREE),3)
         }.show()
+    }
+
+    private fun chooseDirectory(parent: String) {
+        val selected=account
+        val loading=AlertDialog.Builder(this).setMessage("读取目录…").setNegativeButton("取消",null).show()
+        worker.execute {
+            val result=runCatching { Library(applicationContext,selected).use { it.directories(parent) } }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || !loading.isShowing) return@runOnUiThread
+                loading.dismiss()
+                if (selected!=account) return@runOnUiThread
+                val paths=result.getOrElse { message("无法读取目录"); return@runOnUiThread }
+                val picker=AlertDialog.Builder(this).setTitle(folderLabel(parent).ifEmpty { "全部目录" })
+                    .setNegativeButton("取消",null)
+                    .setPositiveButton(if (parent.isEmpty()) "全部目录" else "选此目录") { _,_ ->
+                        directory=parent
+                        reload.run()
+                    }
+                if (parent.isNotEmpty()) picker.setNeutralButton("上一级") { _,_ ->
+                    chooseDirectory(if (selected=="local" && parent.count { it=='/' }<=1) "" else parent.substringBeforeLast('/',""))
+                }
+                if (paths.isEmpty()) picker.setMessage("暂无子目录")
+                else picker.setItems(paths.map { it.substringAfterLast('/') }.toTypedArray()) { _,index -> chooseDirectory(paths[index]) }
+                picker.show()
+            }
+        }
+    }
+
+    private fun batchPicker(index: Int) {
+        val rows=items
+        val selected=BooleanArray(rows.size) { it==index }
+        val picker=AlertDialog.Builder(this).setTitle("批量贴标 · 本页")
+            .setMultiChoiceItems(rows.map { listOf(it.folder,it.title).filter(String::isNotEmpty).joinToString("/") }.toTypedArray(),selected) { _,position,checked ->
+                selected[position]=checked
+            }.setPositiveButton("下一步") { _,_ ->
+                val chosen=rows.filterIndexed { position,_ -> selected[position] }
+                if (chosen.isEmpty()) message("未选择文件") else batchTag(chosen)
+            }.setNeutralButton("全选本页",null).setNegativeButton("取消",null).show()
+        val toggle=picker.getButton(AlertDialog.BUTTON_NEUTRAL)
+        toggle.setOnClickListener {
+            val checked=!selected.all { it }
+            selected.fill(checked)
+            selected.indices.forEach { picker.listView.setItemChecked(it,checked) }
+            toggle.text=if (checked) "取消全选" else "全选本页"
+        }
+    }
+
+    private fun batchTag(chosen: List<Entry>) {
+        val fields=form()
+        val input=field(fields,"标签名称")
+        if (labels.isNotEmpty()) fields.addView(Button(this).apply {
+            text="选择已有标签"
+            setOnClickListener {
+                val available=labels.toList()
+                AlertDialog.Builder(this@MainActivity).setItems(available.toTypedArray()) { _,index -> input.setText(available[index]) }.show()
+            }
+        })
+        val box=dialog("已选 ${chosen.size} 个文件",fields).setPositiveButton("添加标签",null)
+            .setNeutralButton("移除手动标签",null).show()
+        fun submit(add: Boolean) {
+            val name=input.text.toString().trim()
+            if (name.length !in 1..120) { input.error="请输入 1 到 120 个字符"; return }
+            if (busy || scanning) return message("请稍后重试")
+            box.dismiss()
+            refresh { it.batch(chosen,name,add) }
+        }
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit(true) }
+        box.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { submit(false) }
     }
 
     private fun selectFilter(value: String, tag: String?=null) {
@@ -250,6 +325,8 @@ class MainActivity : Activity() {
         val offset=page*100
         val selected=account
         val selectedFilter=filter
+        if (directoryAccount!=selected) { directoryAccount=selected; directory="" }
+        val scope=directory
         val tag=label
         filterButton.text=tag?.let { "#$it" } ?: "标签"
         val local=selected=="local"
@@ -270,7 +347,7 @@ class MainActivity : Activity() {
                     pending=library.pending()
                     folders=library.folders()
                     available=library.labels()
-                    library.search(query,starred,offset,selectedFilter,tag)
+                    library.search(query,starred,offset,selectedFilter,tag,scope)
                 }
             }
             runOnUiThread {
@@ -289,7 +366,7 @@ class MainActivity : Activity() {
                 list.setSelection(0)
                 previous.isEnabled=page>0
                 next.isEnabled=rows.size>100
-                if (!scanning) status.text=listOf(source,selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
+                if (!scanning) status.text=listOf(source,scope.substringAfterLast('/'),selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
                     if (pending>0) "$pending 批待同步" else "").filter { it.isNotBlank() }.joinToString(" · ")
             }
         }

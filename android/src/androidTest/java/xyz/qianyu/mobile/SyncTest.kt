@@ -18,6 +18,30 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun scopedBatch() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("scoped.db")
+        Library(context,"scoped").use { library ->
+            val first=Entry("项目/甲.txt")
+            library.index(sequenceOf(first,Entry("项目/子目录/乙.txt"),Entry("项目二/丙.txt")),true)
+            library.setFolder("项目",setOf("继承"))
+            library.edit(first,setOf("原有"),"备注",true)
+            check(library.directories("").toSet()==setOf("项目","项目二"))
+            check(library.directories("项目")==listOf("项目/子目录"))
+            val selected=library.search("",false,0,directory="项目")
+            check(selected.size==2)
+            library.batch(selected,"待办",true)
+            val tagged=library.search("",false,0,label="待办")
+            check(tagged.size==2 && library.pending()==2)
+            library.batch(tagged,"待办",true)
+            check(library.pending()==2)
+            library.batch(tagged,"待办",false)
+            check(library.search("",false,0,label="待办").isEmpty())
+            val kept=library.search("",true,0).single()
+            check(kept.tags==setOf("原有") && kept.inherited==setOf("继承") && kept.note=="备注")
+        }
+    }
+
     private class Drive {
         val reads=mutableListOf<String>()
         var revision="1"

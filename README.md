@@ -1,6 +1,6 @@
 # 签屿 1.4.1
 
-Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签筛选，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.1。
+Android 1.5.0-alpha6 支持批量贴标、目录筛选、后台扫描及 Nextcloud 目录索引复用，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.1。
 
 ## 1.4 使用要点
 
