@@ -23,7 +23,10 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
     init {
         require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query==null && base.fragment==null) { "请填写 HTTPS 站点根地址" }
         require(valid(user) && '/' !in user && ':' !in user && password.isNotEmpty()) { "请填写用户 ID 和应用密码" }
-        require(valid(root) && valid(journal) && !"$journal/".startsWith("$root/") && !"$root/".startsWith("$journal/")) { "资料目录和同步目录必须分开" }
+        if (root.isNotEmpty() || journal.isNotEmpty()) {
+            require(valid(root) && valid(journal)) { "请填写有效的资料目录和同步目录" }
+            require(!"$journal/".startsWith("$root/") && !"$root/".startsWith("$journal/")) { "资料目录和同步目录必须分开" }
+        }
     }
 
     private fun url(path: String) = base.newBuilder().addPathSegments("remote.php/dav/files/$user/$path").build()
@@ -68,8 +71,9 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
 
     private fun list(path: String, depth: Int=1): Map<String,Boolean> {
         val xml = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
-        val data = request("$path/","PROPFIND",xml.toByteArray(),depth,::limited)
-        val prefix = Uri.decode(url("$path/").encodedPath)
+        val directory=if (path.isEmpty()) "" else "$path/"
+        val data = request(directory,"PROPFIND",xml.toByteArray(),depth,::limited)
+        val prefix = Uri.decode(url(directory).encodedPath)
         val parser = Xml.newPullParser()
         val children = mutableMapOf<String,Boolean>()
         parser.setInput(data.inputStream(),"UTF-8")
@@ -91,8 +95,20 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
                 }
             }
         }
-        check(self) { "未找到指定的 WebDAV 目录" }
+        check(self) { "WebDAV 返回的目录不匹配，请核对站点和用户 ID" }
         return children
+    }
+
+    fun folders(path: String, signal: CancellationSignal): List<String> {
+        require(path.isEmpty() || valid(path))
+        signal.setOnCancelListener { client.dispatcher.cancelAll() }
+        try {
+            signal.throwIfCanceled()
+            return list(path).filterValues { it }.keys.sorted()
+        } catch (missing: Missing) {
+            if (path.isEmpty()) error("404：无法打开网盘根目录，请检查 HTTPS 站点根地址和用户 ID（不是显示名称）")
+            throw missing
+        } finally { signal.setOnCancelListener(null) }
     }
 
     private fun journalFiles(create: Boolean, signal: CancellationSignal): Map<String,Boolean> {
@@ -113,13 +129,13 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
     }
 
     fun sync(library: Library, create: Boolean, signal: CancellationSignal, progress: (String)->Unit) {
-        require(library.account==account)
+        require(root.isNotEmpty() && library.account==account)
         signal.setOnCancelListener { client.dispatcher.cancelAll() }
         try {
             signal.throwIfCanceled()
             progress("检查资料目录：$root")
             try { list(root,0) } catch (missing: Missing) {
-                error("404：找不到资料目录 $root，请填写网盘中已有的文件夹并核对用户 ID")
+                error("404：找不到资料目录「$root」。请点修改设置，再点浏览资料目录，从网盘中选择已有文件夹。")
             }
             signal.throwIfCanceled()
             val remote=journalFiles(create && !library.hasSynced(),signal)
@@ -152,7 +168,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
     }
 
     fun download(path: String, output: OutputStream) {
-        require(valid(path))
+        require(root.isNotEmpty() && valid(path))
         request("$root/$path","GET") { it.byteStream().copyTo(output) }
     }
 }

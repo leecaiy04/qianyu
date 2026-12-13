@@ -16,6 +16,38 @@ import org.junit.Test
 import java.io.File
 
 class SyncTest {
+    @Test fun browseFolders() {
+        val paths=mutableListOf<String>()
+        var missing=false
+        val builder=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            check(request.method=="PROPFIND" && request.header("Depth")=="1")
+            val href=request.url.encodedPath
+            paths.add(Uri.decode(href))
+            fun item(path: String, directory: Boolean)=
+                "<d:response><d:href>$path</d:href><d:propstat><d:prop><d:resourcetype>" +
+                    (if (directory) "<d:collection/>" else "") +
+                    "</d:resourcetype></d:prop></d:propstat></d:response>"
+            val child=when (paths.size) {
+                1 -> item(href+Uri.encode("项目 #1")+"/",true)
+                2 -> item(href+Uri.encode("资料")+"/",true)
+                else -> ""
+            }
+            val xml="""<d:multistatus xmlns:d="DAV:">${item(href,true)}$child${item(href+"notes.txt",false)}</d:multistatus>"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(if (missing) 404 else 207)
+                .message("test").body(xml.toResponseBody()).build()
+        }
+        val cloud=Cloud("https://example.invalid:45443/","test","","","test",builder)
+        val signal=CancellationSignal()
+        check(cloud.folders("",signal)==listOf("项目 #1"))
+        check(cloud.folders("项目 #1",signal)==listOf("资料"))
+        check(cloud.folders("项目 #1/资料",signal).isEmpty())
+        val base="/remote.php/dav/files/test/"
+        check(paths==listOf(base,base+"项目 #1/",base+"项目 #1/资料/"))
+        missing=true
+        check(runCatching { cloud.folders("",signal) }.exceptionOrNull()?.message?.contains("网盘根目录")==true)
+    }
+
     @Test fun largeScan() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("scan.db")

@@ -304,6 +304,36 @@ class MainActivity : Activity() {
     private fun dialog(title: String, form: View)=AlertDialog.Builder(this).setTitle(title)
         .setView(ScrollView(this).apply { addView(form) }).setNegativeButton("取消",null)
 
+    private fun browse(client: Cloud, target: EditText, path: String="") {
+        val signal=CancellationSignal()
+        val title=path.ifEmpty { "网盘根目录" }
+        val loading=AlertDialog.Builder(this).setTitle(title).setMessage("正在读取文件夹…")
+            .setNegativeButton("取消") { dialog,_ -> dialog.cancel() }
+            .setOnCancelListener { signal.cancel() }.show()
+        worker.execute {
+            val result=runCatching { client.folders(path,signal) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || !loading.isShowing || signal.isCanceled) return@runOnUiThread
+                loading.dismiss()
+                val folders=result.getOrElse { failure ->
+                    AlertDialog.Builder(this).setTitle("无法浏览网盘").setMessage(failure.message ?: "读取目录失败")
+                        .setPositiveButton("返回设置",null).show()
+                    return@runOnUiThread
+                }
+                val picker=AlertDialog.Builder(this).setTitle(title).setNegativeButton("取消",null)
+                if (path.isNotEmpty()) {
+                    picker.setNeutralButton("上一级") { _,_ -> browse(client,target,path.substringBeforeLast('/',"")) }
+                    picker.setPositiveButton("选此目录") { _,_ -> target.setText(path) }
+                }
+                if (folders.isEmpty()) picker.setMessage("没有子文件夹")
+                else picker.setItems(folders.toTypedArray()) { _,index ->
+                    browse(client,target,if (path.isEmpty()) folders[index] else "$path/${folders[index]}")
+                }
+                picker.show()
+            }
+        }
+    }
+
     private fun connect() {
         val fields=form()
         val site=field(fields,"HTTPS 站点",cloud?.site ?: prefs.getString("site","https://")!!)
@@ -312,16 +342,34 @@ class MainActivity : Activity() {
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled=false
         }
-        val root=field(fields,"已有资料目录（相对网盘根目录）",cloud?.root ?: prefs.getString("root","工作资料")!!)
-        val remote=field(fields,"签屿专用同步目录",cloud?.journal ?: prefs.getString("journal","QianyuSync/工作资料")!!)
+        fun directory(title: String, value: String): EditText {
+            val target=field(fields,title,value)
+            fields.addView(Button(this).apply {
+                text="浏览$title"
+                setOnClickListener {
+                    val client=try {
+                        Cloud(site.text.toString().trim(),user.text.toString().trim(),"","",password.text.toString())
+                    } catch (failure: Exception) { message("请先填写 HTTPS 站点、用户 ID 和应用密码"); return@setOnClickListener }
+                    browse(client,target)
+                }
+            })
+            return target
+        }
+        val root=directory("资料目录",cloud?.root ?: prefs.getString("root","")!!)
+        val remote=directory("同步目录",cloud?.journal ?: prefs.getString("journal","")!!)
+        remote.hint="新库示例：QianyuSync/工作资料"
         val create=CheckBox(this).apply { text="同步目录不存在时创建（含上级目录）" }
         fields.addView(create)
         val box=dialog("Nextcloud",fields).setPositiveButton("连接并同步",null).show()
         box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            if (root.text.toString().trim('/').isBlank() || remote.text.toString().trim('/').isBlank()) {
+                message("请选择资料目录，并填写该库专用的同步目录")
+                return@setOnClickListener
+            }
             val client=try {
                 Cloud(site.text.toString().trim(),user.text.toString().trim(),root.text.toString().trim('/'),
                     remote.text.toString().trim('/'),password.text.toString())
-            } catch (failure: Exception) { message("请检查 HTTPS 地址、用户、应用密码和目录"); return@setOnClickListener }
+            } catch (failure: Exception) { message("请核对站点和账号，两个目录不能相同或互相包含"); return@setOnClickListener }
             box.dismiss()
             cloud=client
             account=client.account
