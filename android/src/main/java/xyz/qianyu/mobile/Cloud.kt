@@ -14,7 +14,7 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.OutputStream
 import java.util.ArrayDeque
 
-fun defaultJournal(root: String)="$root/.qianyu-sync"
+fun defaultJournal(root: String)="$root/.qianyu/sync"
 
 private fun libraryKey(site: String,user: String,root: String)=
     "journal."+listOf(site.trimEnd('/').toHttpUrl().toString(),user,root).joinToString("\u0000").toByteArray().digest()
@@ -49,9 +49,10 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         require(valid(user) && '/' !in user && ':' !in user && password.isNotEmpty()) { "请填写用户 ID 和应用密码" }
         if (root.isNotEmpty() || journal.isNotEmpty()) {
             require(valid(root) && valid(journal)) { "请填写有效的资料目录和同步目录" }
-            require((root.split('/')+journal.split('/')).none { it.equals(".qianyu",true) }) { "不能使用本机配置目录" }
+            require(root.split('/').none { it.equals(".qianyu",true) }) { "不能使用配置目录" }
+            require(journal==defaultJournal(root) || journal.split('/').none { it.equals(".qianyu",true) })
             require(root.split('/').none { it.equals(".qianyu-sync",true) }) { "不能把同步数据作为资料目录" }
-            require(journal==defaultJournal(root) || (!"$journal/".startsWith("$root/",true) &&
+            require(journal==defaultJournal(root) || journal=="$root/.qianyu-sync" || (!"$journal/".startsWith("$root/",true) &&
                 !"$root/".startsWith("$journal/",true))) { "旧同步路径必须在资料目录之外" }
         }
     }
@@ -151,6 +152,12 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
             check(create) { "404：找不到同步数据 $journal。请核对旧库路径，或恢复原有记录。" }
         }
         if (journal==defaultJournal(root)) {
+            val parent="$root/.qianyu"
+            try { list(parent,0) } catch (missing: Missing) {
+                signal.throwIfCanceled()
+                request("$parent/","MKCOL") { Unit }
+                list(parent,0)
+            }
             signal.throwIfCanceled()
             request("$journal/","MKCOL") { Unit }
             return list(journal)

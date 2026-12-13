@@ -424,6 +424,12 @@ class Window(Ui.QMainWindow):
         except (OSError, sqlite3.Error) as error:
             Ui.QMessageBox.warning(self, '无法打开资料库', str(error))
             return
+        legacy = library.root / '.qianyu' / 'index.sqlite3'
+        if legacy.exists() and not self.settings.value('legacy-warning/'+library.database.parent.name,False,type=bool):
+            Ui.QMessageBox.warning(self,'旧版索引已保留',
+                '新索引保存在本机。恢复网盘同步前，请备份旧版 .qianyu 中的数据库、恢复点及凭据，'
+                '并只同步 .qianyu/sync 子目录。')
+            self.settings.setValue('legacy-warning/'+library.database.parent.name,True)
         self.cloud.reset()
         self.listing.clearSelection()
         self.restore_selection = None
@@ -1315,7 +1321,7 @@ class Window(Ui.QMainWindow):
         menu.addAction('导入 TagLyst 文件名标签…', self.import_tags).setEnabled(idle)
         menu.addSeparator()
         menu.addAction('导出当前结果为 CSV…', lambda: self.output(True)).setEnabled(idle)
-        menu.addAction('打开当前库配置目录', lambda: Gui.QDesktopServices.openUrl(
+        menu.addAction('打开本机索引目录', lambda: Gui.QDesktopServices.openUrl(
             Core.QUrl.fromLocalFile(str(self.library.database.parent))))
         menu.addAction('备份全库标签和备注…', lambda: self.output(False)).setEnabled(idle)
         menu.addAction('合并 JSON 备份…', self.restore).setEnabled(idle)

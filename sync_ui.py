@@ -61,7 +61,7 @@ class Settings(Ui.QDialog):
         self.mode.setCurrentIndex(config.get('mode',0))
         form.addRow('同步方式',self.mode)
         self.local = Ui.QWidget()
-        self.folder = Ui.QLineEdit(config.get('folder',''))
+        self.folder = Ui.QLineEdit(config.get('folder') or str(parent.library.root / '.qianyu' / 'sync'))
         local = Ui.QFormLayout(self.local)
         local.setContentsMargins(0,0,0,0)
         local.addRow('元数据目录',line(self.folder,button('folder-open','选择同步目录',self.choose)))
@@ -78,16 +78,27 @@ class Settings(Ui.QDialog):
         self.password = Ui.QLineEdit()
         self.password.setEchoMode(Ui.QLineEdit.Password)
         self.password.setPlaceholderText('仅本次会话使用')
-        self.remote = Ui.QLineEdit(config.get('remote','QianyuSync/'+parent.library.root.name))
         self.documents = Ui.QLineEdit(config.get('documents',parent.library.root.name))
+        suffix = '/.qianyu/sync'
+        self.remote = Ui.QLineEdit(config.get('remote') or self.documents.text()+suffix)
+        self.automatic = Ui.QCheckBox('使用资料目录内的 .qianyu/sync')
+        self.automatic.setChecked(self.remote.text()==self.documents.text()+suffix)
+        def update_remote():
+            self.remote.setReadOnly(self.automatic.isChecked())
+            if self.automatic.isChecked():
+                self.remote.setText(self.documents.text().strip().strip('/')+suffix)
+        self.documents.textChanged.connect(update_remote)
+        self.automatic.toggled.connect(update_remote)
+        update_remote()
         web.addRow('站点地址',self.server)
         web.addRow('用户 ID',self.user)
         web.addRow('应用密码',self.password)
         self.remember = Ui.QCheckBox('使用系统保护保存应用密码')
         self.remember.setChecked(config.get('remember',False))
         web.addRow(self.remember)
-        web.addRow('远程元数据目录',self.remote)
         web.addRow('远程资料目录',self.documents)
+        web.addRow(self.automatic)
+        web.addRow('远程元数据目录',self.remote)
         form.addRow(self.web)
         self.rules = Ui.QCheckBox('文件名规则')
         self.filters = Ui.QCheckBox('常用筛选')
@@ -105,7 +116,8 @@ class Settings(Ui.QDialog):
         self.native.setVisible(mode!=0)
         self.web.setVisible(mode==2 or (mode==1 and self.native.isChecked()))
         self.remote.setEnabled(mode==2)
-        self.documents.setEnabled(self.native.isChecked())
+        self.automatic.setVisible(mode==2)
+        self.documents.setEnabled(mode==2 or self.native.isChecked())
         self.rules.setEnabled(mode!=0)
         self.filters.setEnabled(mode!=0)
         self.adjustSize()
@@ -127,11 +139,12 @@ class Settings(Ui.QDialog):
             address(config)
         if mode==2 and not valid_path(config['remote']):
             raise ValueError('请填写专用的远程元数据目录。')
-        if mode and config['native']:
+        if mode==2 or (mode and config['native']):
             if not valid_path(config['documents']):
                 raise ValueError('请填写对应的远程资料目录。')
-            if mode==2 and (config['remote']+'/').startswith(config['documents']+'/'):
-                raise ValueError('元数据目录须位于远程资料目录之外。')
+            if mode==2 and config['remote'] not in (config['documents']+'/.qianyu/sync', config['documents']+'/.qianyu-sync'):
+                if (config['remote']+'/').startswith(config['documents']+'/'):
+                    raise ValueError('库内同步请使用 .qianyu/sync。')
         scope = [config['folder']] if mode==1 else [config['server'],config['user'],config['remote']]
         config['space'] = hashlib.sha256(encode(scope)).hexdigest()
         config['remember'] = self.web.isVisibleTo(self) and self.remember.isChecked()

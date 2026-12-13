@@ -26,7 +26,8 @@ class SyncTest {
         val next=Cloud(site,"test","照片",defaultJournal("照片"),"test")
         rememberJournal(prefs,next).putString("root",next.root).putString("journal",next.journal).apply()
         check(savedJournal(prefs,"$site/","test","工作资料")=="QianyuSync/工作资料")
-        check(savedJournal(prefs,site,"test","照片")=="照片/.qianyu-sync")
+        check(savedJournal(prefs,site,"test","照片")=="照片/.qianyu/sync")
+        check(Cloud(site,"test","照片","照片/.qianyu-sync","test").journal=="照片/.qianyu-sync")
         check(savedJournal(prefs,site,"other","工作资料")==null)
         check(savedJournal(prefs,"https://other.invalid","test","工作资料")==null)
         for (path in listOf("照片","照片/其他","照片/.qianyu","照片/.qianyu-sync/其他")) {
@@ -42,14 +43,15 @@ class SyncTest {
             val request=chain.request()
             val href=request.url.encodedPath
             val path=href.substringAfter("/files/test/")
-            check(path=="docs/" || path=="docs/.qianyu-sync/")
+            check(path in listOf("docs/","docs/.qianyu/","docs/.qianyu/sync/"))
             val code=when {
                 request.method=="MKCOL" -> {
-                    check(path=="docs/.qianyu-sync/")
-                    exists=true
+                    check(path==if (created==0) "docs/.qianyu/" else "docs/.qianyu/sync/")
+                    exists=created==1
                     created++
                     201
                 }
+                path=="docs/.qianyu/" && created>0 -> 207
                 path!="docs/" && !exists -> 404
                 else -> 207
             }
@@ -64,12 +66,12 @@ class SyncTest {
         context.deleteDatabase("${cloud.account}.db")
         Library(context,cloud.account).use { library ->
             cloud.sync(library,true,CancellationSignal()) {}
-            check(created==1 && cloud.folders("docs",CancellationSignal()).isEmpty())
+            check(created==2 && cloud.folders("docs",CancellationSignal()).isEmpty())
             library.edit(Entry("note.txt"),setOf("标签"),"",false)
             library.flush { _,_ -> }
             exists=false
             check(runCatching { cloud.sync(library,true,CancellationSignal()) {} }.isFailure)
-            check(created==1)
+            check(created==2)
         }
     }
 

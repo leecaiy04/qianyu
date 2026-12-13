@@ -34,7 +34,7 @@ def data_dir(root=None):
 def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None):
     entries = {}
     folders = [root]
-    excluded = data_dir(root).resolve()
+    excluded = data_dir().resolve()
     errors = []
     while folders:
         folder = folders.pop()
@@ -97,16 +97,21 @@ def migrate_index(source, target):
 class Library:
     def __init__(self, folder):
         self.root = Path(folder).resolve()
-        home = data_dir(self.root)
-        if home.is_symlink() or '.qianyu' in self.root.parts:
+        shared = data_dir(self.root)
+        if shared.is_symlink() or any(part.lower() in ('.qianyu','.qianyu-sync') for part in self.root.parts):
             raise OSError('不能将配置目录用作资料库或链接到其他目录')
-        home.mkdir(mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
+        home = data_dir() / 'libraries' / digest
+        home.mkdir(mode=0o700, parents=True, exist_ok=True)
         self.database = home / 'index.sqlite3'
-        legacy = data_dir() / (digest + '.sqlite3')
+        legacy = shared / 'index.sqlite3'
+        if not legacy.exists():
+            legacy = data_dir() / (digest + '.sqlite3')
         if self.database.is_symlink():
             raise OSError('索引不能为符号链接')
         if not self.database.exists() and legacy.exists():
+            if legacy.is_symlink():
+                raise OSError('旧索引不能为符号链接')
             migrate_index(legacy.resolve(), self.database)
         self.db = sqlite3.connect(str(self.database), timeout=0.25)
         self.db.row_factory = sqlite3.Row

@@ -91,7 +91,10 @@ class WebDAV:
         rows = self.props(self.folder,'<d:resourcetype/>',True)
         if rows is None:
             current = self.files
-            for part in self.folder[len(self.files):].strip('/').split('/'):
+            if self.folder == self.documents + '/.qianyu/sync/':
+                current = self.documents + '/'
+                self.props(current,'<d:resourcetype/>')
+            for part in self.folder[len(current):].strip('/').split('/'):
                 current += part + '/'
                 self.request('MKCOL',current,(201,405))
             rows = self.props(self.folder,'<d:resourcetype/>')
