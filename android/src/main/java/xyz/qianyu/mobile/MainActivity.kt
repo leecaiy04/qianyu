@@ -23,7 +23,9 @@ class MainActivity : Activity() {
     private var cloud: Cloud? = null
     private var page = 0
     private var busy = false
-    private var scanSignal: CancellationSignal?=null
+    private var scanning=false
+    private var refreshPending=false
+    private val observeScan: (ScanTask)->Unit = { task -> showScan(task) }
     private lateinit var cancel: Button
     private lateinit var filterButton: Button
     private var filter=""
@@ -70,6 +72,13 @@ class MainActivity : Activity() {
         header.flex(TextView(this).apply { text="  签屿"; textSize=22f; setTypeface(typeface,1) })
         sync=tool(R.drawable.refresh,"刷新资料库") {
             if (account=="local") refreshTrees() else if (cloud==null) connect() else synchronize()
+        }
+        sync.setOnLongClickListener {
+            if (!busy && !scanning && account!="local" && cloud!=null) {
+                AlertDialog.Builder(this).setTitle("重新扫描全部云端目录？")
+                    .setPositiveButton("全量扫描") { _,_ -> synchronize(force=true) }.setNegativeButton("取消",null).show()
+                true
+            } else false
         }
         add=tool(R.drawable.folder_plus,"添加文件或目录",::pick)
         header.addView(add)
@@ -142,7 +151,9 @@ class MainActivity : Activity() {
                 return view
             }
         }
-        list.setOnItemClickListener { _,_,index,_ -> if (!busy) edit(items[index]) }
+        list.setOnItemClickListener { _,_,index,_ ->
+            if (scanning) message("扫描完成后可编辑") else if (!busy) edit(items[index])
+        }
         layout.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         val footer=row()
         status=TextView(this).apply { textSize=13f; maxLines=2; setOnClickListener { if (!busy) settings() } }
@@ -151,10 +162,9 @@ class MainActivity : Activity() {
             text="取消"
             visibility=View.GONE
             setOnClickListener {
-                val signal=scanSignal ?: return@setOnClickListener
                 isEnabled=false
                 status.text="正在取消…"
-                Thread { signal.cancel() }.start()
+                ScanService.cancel()
             }
         }
         footer.addView(cancel)
@@ -167,7 +177,9 @@ class MainActivity : Activity() {
         layout.requestFocus()
         emptyLabel.text="暂无匹配文件"
         val incoming = if (state==null) runCatching { sharedFiles(intent) }.getOrDefault(emptyList()) else emptyList()
-        if (incoming.isEmpty()) refresh() else {
+        if (ScanService.current!=null) {
+            if (incoming.isNotEmpty()) message("请在扫描完成后重新分享")
+        } else if (incoming.isEmpty()) refresh() else {
             AlertDialog.Builder(this).setTitle("导入 ${incoming.size} 个文件？")
                 .setMessage("副本保存在本机分享收件箱，不上传到 Nextcloud。")
                 .setPositiveButton("导入") { _,_ ->
@@ -178,6 +190,7 @@ class MainActivity : Activity() {
     }
 
     private fun pick() {
+        if (scanning) return message("扫描完成后可添加文件")
         AlertDialog.Builder(this).setTitle("添加到本机").setItems(arrayOf("选择文件","选择目录")) { _,index ->
             if (index==0) startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)
@@ -191,28 +204,42 @@ class MainActivity : Activity() {
         reload.run()
     }
 
-    private fun scan(action: (Library,CancellationSignal,(String)->Unit)->Unit) {
-        if (busy) return
-        val signal=CancellationSignal()
-        scanSignal=signal
-        cancel.visibility=View.VISIBLE
-        cancel.isEnabled=true
-        refresh { library ->
-            var last=0L
-            action(library,signal) { text ->
-                val now=android.os.SystemClock.elapsedRealtime()
-                if (now-last>=150) {
-                    last=now
-                    runOnUiThread { if (scanSignal===signal && !signal.isCanceled) status.text=text }
-                }
-            }
+    private fun scan(task: ScanTask) {
+        if (scanning) return
+        try { ScanService.start(this,task) } catch (failure: Exception) {
+            message("无法启动后台扫描，请返回应用后重试")
+            refresh()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT>=33 && !prefs.getBoolean("notificationAsked",false) &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            prefs.edit().putBoolean("notificationAsked",true).apply()
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS),15)
         }
     }
 
-    private fun refreshTrees() {
-        val trees=prefs.getStringSet("trees",emptySet()).orEmpty()
-        scan { library,signal,report -> trees.forEach { documents.scan(Uri.parse(it),library,signal,report) } }
+    private fun showScan(task: ScanTask) {
+        val starting=!scanning
+        scanning=!task.finished
+        if (starting || task.finished) {
+            if (account!=task.account) { page=0; items=emptyList(); (list.adapter as BaseAdapter).notifyDataSetChanged() }
+            account=task.account
+            cloud=task.cloud
+            cancel.visibility=if (scanning) View.VISIBLE else View.GONE
+            cancel.isEnabled=!task.signal.isCanceled
+            add.isEnabled=!scanning
+            sync.isEnabled=!scanning
+            if (task.finished) ScanService.consume(task)
+            if (busy) refreshPending=true else refresh()
+        }
+        if (scanning) status.text=if (task.signal.isCanceled) "正在取消…" else task.text
+        else if (task.error!=null && task.cloud!=null && !task.signal.isCanceled && !isFinishing) {
+            AlertDialog.Builder(this).setTitle("Nextcloud 同步失败").setMessage(task.error)
+                .setPositiveButton("修改设置") { _,_ -> connect() }.setNegativeButton("关闭",null).show()
+        } else message(task.error ?: "资料库已更新")
     }
+
+    private fun refreshTrees() = scan(ScanTask())
 
     private fun refresh(action: ((Library) -> Unit)? = null) {
         if (busy) return
@@ -222,7 +249,6 @@ class MainActivity : Activity() {
         val starred=star.isChecked
         val offset=page*100
         val selected=account
-        val signal=scanSignal
         val selectedFilter=filter
         val tag=label
         filterButton.text=tag?.let { "#$it" } ?: "标签"
@@ -230,7 +256,7 @@ class MainActivity : Activity() {
         add.visibility=if (local) View.VISIBLE else View.GONE
         sync.visibility=if (local && prefs.getStringSet("trees",emptySet()).orEmpty().isEmpty()) View.GONE else View.VISIBLE
         val source=if (local) "本机" else if (cloud==null) "Nextcloud 离线" else "Nextcloud"
-        status.text="$source · 处理中"
+        if (!scanning) status.text="$source · 处理中"
         worker.execute {
             var error: String?=null
             var pending=0
@@ -239,7 +265,7 @@ class MainActivity : Activity() {
             val result=runCatching {
                 Library(applicationContext,selected).use { library ->
                     try { action?.invoke(library) } catch (failure: Exception) {
-                        error=if (signal?.isCanceled==true) "已取消" else failure.message ?: "操作失败"
+                        error=failure.message ?: "操作失败"
                     }
                     pending=library.pending()
                     folders=library.folders()
@@ -250,17 +276,11 @@ class MainActivity : Activity() {
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 busy=false
-                scanSignal=null
-                cancel.visibility=View.GONE
+                if (refreshPending) { refreshPending=false; refresh(); return@runOnUiThread }
                 labels=available
                 rules=folders
-                progress.visibility=View.INVISIBLE
-                error?.let { reason ->
-                    if (!local && signal!=null && !signal.isCanceled && !isFinishing)
-                        AlertDialog.Builder(this).setTitle("Nextcloud 同步失败").setMessage(reason)
-                            .setPositiveButton("修改设置") { _,_ -> connect() }.setNegativeButton("关闭",null).show()
-                    else message(reason)
-                }
+                if (!scanning) progress.visibility=View.INVISIBLE
+                error?.let { message(it) }
                 if (query!=search.query.toString() || star.isChecked!=starred) { reload.run(); return@runOnUiThread }
                 val rows=result.getOrElse { message("无法读取本机索引"); emptyList() }
                 if (rows.isEmpty() && page>0) { page--; refresh(); return@runOnUiThread }
@@ -269,13 +289,14 @@ class MainActivity : Activity() {
                 list.setSelection(0)
                 previous.isEnabled=page>0
                 next.isEnabled=rows.size>100
-                status.text=listOf(source,selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
+                if (!scanning) status.text=listOf(source,selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
                     if (pending>0) "$pending 批待同步" else "").filter { it.isNotBlank() }.joinToString(" · ")
             }
         }
     }
 
     private fun settings() {
+        if (scanning) return message("后台扫描中，可切换到其他应用")
         val saved=prefs.getString("cloud",null)
         val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签")
         if (saved!=null) options.add("上次的云端资料库（离线）")
@@ -335,6 +356,7 @@ class MainActivity : Activity() {
     }
 
     private fun connect() {
+        if (scanning) return message("扫描完成后可切换资料库")
         val fields=form()
         val site=field(fields,"HTTPS 站点",cloud?.site ?: prefs.getString("site","https://")!!)
         val user=field(fields,"用户 ID",cloud?.user ?: prefs.getString("user","")!!)
@@ -379,14 +401,9 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun synchronize(create: Boolean=false) {
+    private fun synchronize(create: Boolean=false, force: Boolean=false) {
         val client=cloud ?: return
-        scan { library,signal,report ->
-            client.sync(library,create,signal,report)
-            prefs.edit().putString("cloud",client.account).putString("active",client.account)
-                .putString("site",client.site).putString("user",client.user).putString("root",client.root)
-                .putString("journal",client.journal).apply()
-        }
+        scan(ScanTask(cloud=client,create=create,force=force))
     }
 
     private fun folderLabel(path: String): String {
@@ -488,13 +505,7 @@ class MainActivity : Activity() {
         } else if (code==3) {
             val tree=data.data ?: return
             account="local"; page=0
-            scan { library,signal,report ->
-                contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                documents.scan(tree,library,signal,report)
-                val trees=prefs.getStringSet("trees",emptySet()).orEmpty() + tree.toString()
-                prefs.edit().putStringSet("trees",trees).apply()
-                runOnUiThread { sync.visibility=View.VISIBLE }
-            }
+            scan(ScanTask(tree=tree))
         } else if (code==2) {
             val path=destination ?: return
             val output=data.data ?: return
@@ -510,9 +521,19 @@ class MainActivity : Activity() {
         state.putString("account",account); state.putString("destination",destination)
         super.onSaveInstanceState(state)
     }
+    override fun onStart() {
+        super.onStart()
+        ScanService.observer=observeScan
+        ScanService.current?.let(observeScan) ?: run { if (scanning) { scanning=false; cancel.visibility=View.GONE; add.isEnabled=true; sync.isEnabled=true; refresh() } }
+    }
+
+    override fun onStop() {
+        if (ScanService.observer===observeScan) ScanService.observer=null
+        super.onStop()
+    }
+
     override fun onDestroy() {
         search.removeCallbacks(reload)
-        scanSignal?.let { signal -> Thread { signal.cancel() }.start() }
         worker.shutdownNow()
         super.onDestroy()
     }

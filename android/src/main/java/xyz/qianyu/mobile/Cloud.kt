@@ -69,8 +69,8 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
     }
     private fun bytes(path: String) = request(path,"GET",read=::limited)
 
-    private fun list(path: String, depth: Int=1): Map<String,Boolean> {
-        val xml = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
+    private fun list(path: String, depth: Int=1, revisions: MutableMap<String,String>?=null): Map<String,Boolean> {
+        val xml = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>"""
         val directory=if (path.isEmpty()) "" else "$path/"
         val data = request(directory,"PROPFIND",xml.toByteArray(),depth,::limited)
         val prefix = Uri.decode(url(directory).encodedPath)
@@ -80,18 +80,26 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         var href = ""
         var folder = false
         var self = false
+        var etag=""
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             if (parser.namespace != "DAV:") continue
             if (parser.eventType == XmlPullParser.START_TAG) when (parser.name) {
-                "response" -> { href=""; folder=false }
+                "response" -> { href=""; folder=false; etag="" }
+                "getetag" -> etag=parser.nextText().trim().takeUnless { it.startsWith("W/") || it=="\"\"" }.orEmpty()
                 "href" -> if (parser.depth==3) href=Uri.parse(parser.nextText()).path.orEmpty().trimEnd('/')
                 "collection" -> folder=true
             }
             if (parser.eventType==XmlPullParser.END_TAG && parser.name=="response") {
-                if (href==prefix.trimEnd('/')) self=folder
+                if (href==prefix.trimEnd('/')) {
+                    self=folder
+                    if (folder) revisions?.put("",etag)
+                }
                 else if (href.startsWith(prefix)) {
                     val child=href.removePrefix(prefix)
-                    if (valid(child) && '/' !in child) children[child]=folder
+                    if (valid(child) && '/' !in child) {
+                        children[child]=folder
+                        if (folder) revisions?.put(child,etag)
+                    }
                 }
             }
         }
@@ -128,13 +136,47 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         return list(journal)
     }
 
-    fun sync(library: Library, create: Boolean, signal: CancellationSignal, progress: (String)->Unit) {
+    private fun updateFiles(library: Library, signal: CancellationSignal, progress: (String)->Unit, revision: String, force: Boolean) {
+        if (!force && library.unchanged("",revision)) {
+            progress("资料未变，沿用本机索引")
+            return
+        }
+        val folders = ArrayDeque<String>()
+        folders.add(root)
+        var visited=0
+        var reused=0
+        library.scan(null,signal,progress) { emit ->
+            while (folders.isNotEmpty()) {
+                signal.throwIfCanceled()
+                val current = folders.removeFirst()
+                val revisions=mutableMapOf<String,String>()
+                val children=list(current,1,revisions)
+                library.remember(if (current==root) "" else current.removePrefix("$root/"),revisions[""].orEmpty())
+                for ((name,folder) in children) {
+                    signal.throwIfCanceled()
+                    if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
+                    val path = "$current/$name"
+                    val relative=path.removePrefix("$root/")
+                    if (!folder) emit(Entry(relative))
+                    else if (!force && library.unchanged(relative,revisions[name].orEmpty())) {
+                        library.reuse(relative)
+                        reused++
+                    } else folders.add(path)
+                }
+                visited++
+                progress("已读 $visited 个目录 · 复用 $reused 个分支")
+            }
+        }
+    }
+
+    fun sync(library: Library, create: Boolean, signal: CancellationSignal, force: Boolean=false, progress: (String)->Unit) {
         require(root.isNotEmpty() && library.account==account)
         signal.setOnCancelListener { client.dispatcher.cancelAll() }
         try {
             signal.throwIfCanceled()
             progress("检查资料目录：$root")
-            try { list(root,0) } catch (missing: Missing) {
+            val revisions=mutableMapOf<String,String>()
+            try { list(root,0,revisions) } catch (missing: Missing) {
                 error("404：找不到资料目录「$root」。请点修改设置，再点浏览资料目录，从网盘中选择已有文件夹。")
             }
             signal.throwIfCanceled()
@@ -142,19 +184,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
             val names=remote.filter { !it.value && batchName.matches(it.key) }.keys.sorted()
             check(names.isNotEmpty() || remote.isEmpty()) { "同步目录中有其他文件，请选择专用的空目录" }
             check(names.isNotEmpty() || !library.hasSynced()) { "同步目录的历史记录已丢失，请核对并恢复后再同步" }
-            val folders = ArrayDeque<String>()
-            folders.add(root)
-            library.scan(null,signal,progress) { emit ->
-                while (folders.isNotEmpty()) {
-                    signal.throwIfCanceled()
-                    val current = folders.removeFirst()
-                    for ((name,folder) in list(current)) {
-                        if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
-                        val path = "$current/$name"
-                        if (folder) folders.add(path) else emit(Entry(path.removePrefix("$root/")))
-                    }
-                }
-            }
+            updateFiles(library,signal,progress,revisions[""].orEmpty(),force)
             progress("同步标签和备注")
             for (name in names) {
                 signal.throwIfCanceled()

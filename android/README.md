@@ -1,4 +1,8 @@
-# 签屿 Android 1.5.0-alpha4
+# 签屿 Android 1.5.0-alpha5
+
+可直接覆盖升级 alpha4。手动开始本机目录扫描或 Nextcloud 同步后可切换应用，允许通知后可在通知栏查看进度或取消。任务运行期间可搜索和翻阅上次的索引，完成后再编辑。强行停止、系统回收或超时可能中断扫描，不会保存密码自动重启。
+
+升级后第一次连接 Nextcloud 仍需扫描一次以建立目录 ETag 缓存。之后同一手机、同一账号和路径可跳过未变化的目录，仍会检查同步记录。缺少可用标记时按需重新读取目录。联网连接后长按刷新可强制全量扫描。本机目录刷新仍需遍历；索引不跨设备上传或共享。
 
 alpha3 可直接覆盖升级。连接 Nextcloud 时先填站点、用户 ID 和应用密码，再点「浏览资料目录」，逐层打开已有文件夹，点「选此目录」。浏览只读取当前层，不创建文件夹。已有同步目录也可浏览选择，新库则手填专用路径并勾选创建。网盘根目录只能浏览，不能作为资料库。
 
@@ -22,4 +26,4 @@ Android 8.0 及以上。使用同一签名的 alpha2 可直接覆盖升级。alp
 
 使用 JDK 17、Android SDK 36 和 Gradle 9.3.1，在仓库根目录执行 `gradle -p android assembleDebug`。集成测试需要由工作流生成的桌面样本和 Android 模拟器。
 
-GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，确认来源和校验值后，用包含 OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.5.0-alpha3-unsigned.apk>`。签名包会生成在原包旁边。首次签名生成的测试私钥位于 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/`，仅由文件权限保护，请在私有机器上妥善备份，不要提交或上传密钥。后续覆盖升级需要沿用同一签名。
+GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，确认来源和校验值后，用包含 OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.5.0-alpha5-unsigned.apk>`。签名包会生成在原包旁边。首次签名生成的测试私钥位于 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/`，仅由文件权限保护，请在私有机器上妥善备份，不要提交或上传密钥。后续覆盖升级需要沿用同一签名。

@@ -24,17 +24,18 @@ data class Entry(val path: String, val uri: String = "", val tags: Set<String> =
     val folder get() = if (uri.isEmpty()) directory else directory.substringAfter('/',"")
 }
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 2) {
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
-        onUpgrade(db,1,2)
+        onUpgrade(db,1,3)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
+        if (old<3) db.execSQL("CREATE TABLE revisions(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
     }
 
     fun setFolder(directory: String, tags: Set<String>) = transaction { db ->
@@ -63,9 +64,24 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
     }
 
     fun index(entries: Sequence<Entry>, replace: Boolean, subtree: String? = null) = transaction { db ->
+        db.execSQL("DELETE FROM revisions")
         if (replace) db.execSQL("DELETE FROM files")
         if (subtree!=null) db.execSQL("DELETE FROM files WHERE instr(path,?)=1",arrayOf("$subtree/"))
         entries.forEach { db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?)", arrayOf(it.path,it.uri)) }
+    }
+
+    fun unchanged(path: String, etag: String) = etag.isNotBlank() &&
+        scalar("SELECT etag FROM revisions WHERE path=?",path)==etag
+
+    fun remember(path: String, etag: String) {
+        if (etag.isNotBlank()) writableDatabase.execSQL("INSERT INTO updated VALUES(?,?)",arrayOf(path,etag))
+    }
+
+    fun reuse(path: String) = transaction { db ->
+        require(valid(path))
+        val bounds=arrayOf("$path/","${path}0")
+        db.execSQL("INSERT INTO scanned SELECT * FROM files WHERE path>=? AND path<?",bounds)
+        db.execSQL("INSERT INTO updated SELECT * FROM revisions WHERE path=? OR (path>=? AND path<?)",arrayOf(path,*bounds))
     }
 
     fun scan(subtree: String?, signal: CancellationSignal, progress: (String)->Unit, walk: ((Entry)->Unit)->Unit) {
@@ -74,6 +90,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         var count=0
         db.execSQL("CREATE TEMP TABLE scanned(path TEXT PRIMARY KEY,uri TEXT)")
         try {
+            db.execSQL("CREATE TEMP TABLE updated(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
             db.compileStatement("INSERT OR REPLACE INTO scanned VALUES(?,?)").use { insert ->
                 fun flushBatch() {
                     transaction {
@@ -101,9 +118,14 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 if (subtree==null) db.execSQL("DELETE FROM files")
                 else db.execSQL("DELETE FROM files WHERE path>=? AND path<?",arrayOf("$subtree/","$subtree"+"0"))
                 db.execSQL("INSERT OR REPLACE INTO files SELECT path,uri FROM scanned")
+                db.execSQL("DELETE FROM revisions")
+                db.execSQL("INSERT INTO revisions SELECT * FROM updated")
                 signal.throwIfCanceled()
             }
-        } finally { db.execSQL("DROP TABLE IF EXISTS temp.scanned") }
+        } finally {
+            db.execSQL("DROP TABLE IF EXISTS temp.updated")
+            db.execSQL("DROP TABLE IF EXISTS temp.scanned")
+        }
     }
 
     private fun scalar(sql: String, vararg args: String) = readableDatabase.rawQuery(sql,args).use {

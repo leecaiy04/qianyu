@@ -14,8 +14,90 @@ import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    private class Drive {
+        val reads=mutableListOf<String>()
+        var revision="1"
+        var beforeRead: ()->Unit={}
+        private val builder=OkHttpClient.Builder().addInterceptor { chain ->
+            beforeRead()
+            val request=chain.request()
+            val href=request.url.encodedPath
+            val path=href.substringAfter("/files/test/")
+            fun item(name: String, etag: String): String {
+                val marker=if (name.isEmpty() || name.endsWith('/')) "<d:collection/>" else ""
+                return """<d:response><d:href>$href$name</d:href><d:propstat><d:prop>
+                    <d:resourcetype>$marker</d:resourcetype><d:getetag>$etag</d:getetag>
+                    </d:prop></d:propstat></d:response>"""
+            }
+            var items=item("",if (path=="docs/keep/") "fixed" else revision)
+            if (request.header("Depth")=="1") {
+                reads.add(path)
+                items+=when (path) {
+                    "docs/" -> item("keep/","fixed")+item("change/",revision)
+                    "docs/keep/" -> item("same.txt","fixed")
+                    "docs/change/" -> item("v$revision.txt",revision)
+                    else -> ""
+                }
+            }
+            val body="""<d:multistatus xmlns:d="DAV:">$items</d:multistatus>"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(207).message("test").body(body.toResponseBody()).build()
+        }
+        val cloud=Cloud("https://example.invalid","test","docs","journal","test",builder)
+    }
+
+    @Test fun incrementalIndex() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val drive=Drive()
+        context.deleteDatabase("${drive.cloud.account}.db")
+        fun refresh(force: Boolean=false): List<String> {
+            drive.reads.clear()
+            return Library(context,drive.cloud.account).use { library ->
+                drive.cloud.sync(library,false,CancellationSignal(),force) {}
+                library.search("",false,0).map { it.title }
+            }
+        }
+        check(refresh()==listOf("v1.txt","same.txt"))
+        check(refresh()==listOf("v1.txt","same.txt") && drive.reads==listOf("journal/"))
+        drive.revision="2"
+        check(refresh()==listOf("v2.txt","same.txt"))
+        check(drive.reads==listOf("journal/","docs/","docs/change/"))
+        refresh(true)
+        check("docs/keep/" in drive.reads)
+        drive.revision=""
+        refresh()
+        refresh()
+        check("docs/change/" in drive.reads)
+    }
+
+    @Test fun scanAfterClosingActivity() {
+        val test=InstrumentationRegistry.getInstrumentation()
+        val context=test.targetContext
+        val drive=Drive()
+        val started=CountDownLatch(1)
+        val resume=CountDownLatch(1)
+        val completed=CountDownLatch(1)
+        drive.beforeRead={ started.countDown(); check(resume.await(15,TimeUnit.SECONDS)) }
+        context.deleteDatabase("${drive.cloud.account}.db")
+        val task=ScanTask(cloud=drive.cloud)
+        val activity=test.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        test.waitForIdleSync()
+        test.runOnMainSync { ScanService.start(activity,task) }
+        check(started.await(15,TimeUnit.SECONDS))
+        test.runOnMainSync { activity.finish() }
+        test.waitForIdleSync()
+        test.runOnMainSync { ScanService.observer={ if (it.finished) completed.countDown() } }
+        resume.countDown()
+        check(completed.await(15,TimeUnit.SECONDS))
+        test.runOnMainSync { ScanService.observer=null; ScanService.consume(task) }
+        check(task.error==null) { task.error.orEmpty() }
+        Library(context,task.account).use { check(it.search("",false,0).size==2) }
+        context.getSharedPreferences("qianyu",0).edit().clear().apply()
+    }
+
     @Test fun browseFolders() {
         val paths=mutableListOf<String>()
         var missing=false

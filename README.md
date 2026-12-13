@@ -1,6 +1,6 @@
 # 签屿 1.4.0
 
-Android 1.5.0-alpha4 支持浏览 Nextcloud 文件夹、分批扫描、取消和标签筛选，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.0。
+Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签筛选，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.0。
 
 ## 1.4 使用要点
 
