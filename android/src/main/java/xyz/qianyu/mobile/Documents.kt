@@ -112,7 +112,7 @@ class Documents(private val context: Context) {
         }
     }
 
-    fun preview(entry: Entry): Preview {
+    fun preview(entry: Entry, pageIndex: Int=0): Preview {
         val uri=Uri.parse(entry.uri)
         val type=resolver.getType(uri).orEmpty()
         val ext=entry.title.substringAfterLast('.').lowercase()
@@ -127,13 +127,14 @@ class Documents(private val context: Context) {
         if (type=="application/pdf" || ext=="pdf") {
             checkNotNull(resolver.openFileDescriptor(uri,"r")).use { descriptor ->
                 PdfRenderer(descriptor).use { renderer ->
-                    renderer.openPage(0).use { page ->
+                    require(pageIndex in 0 until renderer.pageCount) { "页码超出范围" }
+                    renderer.openPage(pageIndex).use { page ->
                         val scale=1400.0/maxOf(page.width,page.height)
                         val image=Bitmap.createBitmap((page.width*scale).toInt().coerceAtLeast(1),
                             (page.height*scale).toInt().coerceAtLeast(1),Bitmap.Config.ARGB_8888)
                         image.eraseColor(Color.WHITE)
                         page.render(image,null,null,PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        return Preview(image=image)
+                        return Preview(image=image,pages=renderer.pageCount)
                     }
                 }
             }
@@ -149,4 +150,4 @@ class Documents(private val context: Context) {
     }
 }
 
-data class Preview(val image: Bitmap?=null,val text: String="")
+data class Preview(val image: Bitmap?=null,val text: String="",val pages: Int=1)

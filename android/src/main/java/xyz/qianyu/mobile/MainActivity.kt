@@ -560,25 +560,70 @@ class MainActivity : Activity() {
     }
 
     private fun preview(entry: Entry) {
+        val layout=column()
         val content=FrameLayout(this)
-        content.addView(ProgressBar(this))
-        val box=AlertDialog.Builder(this).setTitle(entry.title).setView(content).setPositiveButton("关闭",null).show()
-        worker.execute {
-            val result=runCatching { documents.preview(entry) }
-            runOnUiThread {
-                if (!box.isShowing || isDestroyed) return@runOnUiThread
-                content.removeAllViews()
-                val image=result.getOrNull()?.image
-                if (image!=null) content.addView(ImageView(this).apply {
-                    adjustViewBounds=true; setImageBitmap(image)
-                }) else content.addView(ScrollView(this).apply {
-                    addView(TextView(this@MainActivity).apply {
-                        setPadding(dp(20),dp(12),dp(20),dp(12)); setTextIsSelectable(true)
-                        text=result.getOrNull()?.text ?: "无法预览，请用其他应用打开。"
-                    })
-                })
+        layout.addView(content,LinearLayout.LayoutParams(-1,(resources.displayMetrics.heightPixels*0.52).toInt(),1f))
+        val navigation=row().apply { visibility=View.GONE }
+        layout.addView(navigation)
+        val box=AlertDialog.Builder(this).setTitle(entry.title).setView(layout).setPositiveButton("关闭",null).show()
+        var current=0
+        var pages=1
+        lateinit var loadPage: (Int)->Unit
+        val back=tool(R.drawable.left,"上一页") { loadPage(current-1) }
+        val forward=tool(R.drawable.right,"下一页") { loadPage(current+1) }
+        val number=Button(this).apply {
+            tooltipText="跳转到指定页"
+            setOnClickListener {
+                val fields=form()
+                val input=field(fields,"页码（1 至 $pages）",(current+1).toString()).apply {
+                    inputType=InputType.TYPE_CLASS_NUMBER
+                    selectAll()
+                }
+                val jump=dialog("跳转页面",fields).setPositiveButton("跳转",null).show()
+                jump.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                    val target=input.text.toString().toIntOrNull()
+                    if (target==null || target !in 1..pages) input.error="请输入有效页码"
+                    else { jump.dismiss(); loadPage(target-1) }
+                }
             }
         }
+        navigation.addView(back)
+        navigation.flex(number)
+        navigation.addView(forward)
+        loadPage={ index ->
+            back.isEnabled=false
+            forward.isEnabled=false
+            number.isEnabled=false
+            content.removeAllViews()
+            content.addView(ProgressBar(this),FrameLayout.LayoutParams(dp(48),dp(48),Gravity.CENTER))
+            worker.execute {
+                val result=runCatching { documents.preview(entry,index) }
+                runOnUiThread {
+                    if (!box.isShowing || isDestroyed) return@runOnUiThread
+                    content.removeAllViews()
+                    val page=result.getOrNull()
+                    if (page!=null) {
+                        current=index
+                        pages=page.pages
+                    }
+                    navigation.visibility=if (pages>1) View.VISIBLE else View.GONE
+                    number.text="${current+1} / $pages"
+                    number.isEnabled=true
+                    back.isEnabled=current>0
+                    forward.isEnabled=current+1<pages
+                    if (page?.image!=null) content.addView(ImageView(this).apply {
+                        scaleType=ImageView.ScaleType.FIT_CENTER
+                        setImageBitmap(page.image)
+                    },-1,-1) else content.addView(ScrollView(this).apply {
+                        addView(TextView(this@MainActivity).apply {
+                            setPadding(dp(20),dp(12),dp(20),dp(12)); setTextIsSelectable(true)
+                            text=page?.text ?: "无法预览，请用其他应用打开。"
+                        })
+                    })
+                }
+            }
+        }
+        loadPage(0)
     }
 
     private fun edit(entry: Entry) {
@@ -602,6 +647,24 @@ class MainActivity : Activity() {
             text="继承：" + entry.inherited.joinToString("、")
         })
         val tags=field(fields,"标签（每行一个）",entry.tags.joinToString("\n")).apply { setSingleLine(false); maxLines=5 }
+        if (catalog.isNotEmpty()) fields.addView(Button(this).apply {
+            text="选择已有标签"
+            setOnClickListener {
+                val typed=tags.text.lines().map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+                val options=(catalog.keys+typed).toList()
+                val checked=BooleanArray(options.size) { options[it] in typed }
+                val names=options.map { name ->
+                    val record=catalog[name]
+                    android.text.SpannableStringBuilder().append(swatch(record?.color ?: "blue")).append("  ")
+                        .append(record?.group?.takeIf { it.isNotBlank() }?.let { "$it · " }.orEmpty()).append(name)
+                }.toTypedArray<CharSequence>()
+                AlertDialog.Builder(this@MainActivity).setTitle("选择手动标签")
+                    .setMultiChoiceItems(names,checked) { _,position,value -> checked[position]=value }
+                    .setPositiveButton("确定") { _,_ ->
+                        tags.setText(options.filterIndexed { position,_ -> checked[position] }.joinToString("\n"))
+                    }.setNegativeButton("取消",null).show()
+            }
+        })
         val note=field(fields,"备注",entry.note).apply { setSingleLine(false); maxLines=6 }
         val favorite=CheckBox(this).apply { text="星标"; isChecked=entry.star }
         fields.addView(favorite)

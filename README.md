@@ -1,6 +1,6 @@
 # 签屿 1.4.1
 
-Android 1.5.0-alpha7 支持标签中心、分组与颜色、批量贴标、目录筛选、后台扫描及 Nextcloud 目录索引复用，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.1。
+Android 1.5.0-alpha8 支持多页 PDF 预览、标签多选、批量贴标、目录筛选、后台扫描及 Nextcloud 目录索引复用，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.1。
 
 ## 1.4 使用要点
 
