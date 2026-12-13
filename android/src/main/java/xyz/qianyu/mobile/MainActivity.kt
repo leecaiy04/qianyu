@@ -32,7 +32,8 @@ class MainActivity : Activity() {
     private var label: String?=null
     private var directory=""
     private var directoryAccount=""
-    private var labels=emptyList<String>()
+    private var catalog=emptyMap<String,Label>()
+    private val labels get()=catalog.keys
     private var destination: String? = null
     private var items = listOf<Entry>()
     private lateinit var list: ListView
@@ -115,10 +116,7 @@ class MainActivity : Activity() {
             ellipsize=android.text.TextUtils.TruncateAt.END
             setOnClickListener {
                 if (busy) return@setOnClickListener
-                if (labels.isEmpty()) message("当前资料库暂无标签") else {
-                    AlertDialog.Builder(this@MainActivity).setTitle("按标签筛选")
-                        .setItems(labels.toTypedArray()) { _,index -> selectFilter("",labels[index]) }.show()
-                }
+                labelCenter()
             }
         }
         shortcuts.flex(filterButton)
@@ -147,8 +145,16 @@ class MainActivity : Activity() {
                     textSize=16f; maxLines=2
                 }
                 view.findViewById<TextView>(android.R.id.text2).apply {
-                    text=listOf((entry.tags + entry.inherited).joinToString("  ") { "#$it" },entry.folder,entry.note)
-                        .filter { it.isNotBlank() }.joinToString("  ·  ").ifEmpty { "未贴标签" }
+                    val details=android.text.SpannableStringBuilder()
+                    for (name in entry.tags + entry.inherited) {
+                        if (details.isNotEmpty()) details.append("  ")
+                        details.append(swatch(catalog[name]?.color ?: "blue")).append(" #").append(name)
+                    }
+                    for (part in listOf(entry.folder,entry.note)) if (part.isNotBlank()) {
+                        if (details.isNotEmpty()) details.append("  ·  ")
+                        details.append(part)
+                    }
+                    text=if (details.isEmpty()) "未贴标签" else details
                     maxLines=2; textSize=13f
                 }
                 return view
@@ -338,7 +344,7 @@ class MainActivity : Activity() {
             var error: String?=null
             var pending=0
             var folders=emptyMap<String,Set<String>>()
-            var available=emptyList<String>()
+            var available=emptyMap<String,Label>()
             val result=runCatching {
                 Library(applicationContext,selected).use { library ->
                     try { action?.invoke(library) } catch (failure: Exception) {
@@ -346,7 +352,7 @@ class MainActivity : Activity() {
                     }
                     pending=library.pending()
                     folders=library.folders()
-                    available=library.labels()
+                    available=library.catalog().associateBy { it.name }
                     library.search(query,starred,offset,selectedFilter,tag,scope)
                 }
             }
@@ -354,7 +360,7 @@ class MainActivity : Activity() {
                 if (isDestroyed) return@runOnUiThread
                 busy=false
                 if (refreshPending) { refreshPending=false; refresh(); return@runOnUiThread }
-                labels=available
+                catalog=available
                 rules=folders
                 if (!scanning) progress.visibility=View.INVISIBLE
                 error?.let { message(it) }
@@ -369,6 +375,61 @@ class MainActivity : Activity() {
                 if (!scanning) status.text=listOf(source,scope.substringAfterLast('/'),selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
                     if (pending>0) "$pending 批待同步" else "").filter { it.isNotBlank() }.joinToString(" · ")
             }
+        }
+    }
+
+    private fun swatch(key: String)=android.text.SpannableString("●").apply {
+        val color=android.graphics.Color.parseColor(palette[key] ?: palette.getValue("blue"))
+        setSpan(android.text.style.ForegroundColorSpan(color),0,1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+    }
+
+    private fun labelCenter() {
+        val records=catalog.values.toList()
+        val names=records.map { record ->
+            android.text.SpannableStringBuilder().append(swatch(record.color)).append("  ")
+                .append(if (record.group.isBlank()) "" else "${record.group} · ").append(record.name)
+        }.toTypedArray<CharSequence>()
+        val builder=AlertDialog.Builder(this).setTitle("标签中心").setNegativeButton("关闭",null)
+        if (records.isEmpty()) builder.setMessage("暂无标签")
+        else builder.setItems(names) { _,index -> selectFilter("",records[index].name) }
+        if (!scanning) {
+            builder.setPositiveButton("新建") { _,_ -> editLabel(null) }
+            if (records.isNotEmpty()) builder.setNeutralButton("编辑") { _,_ ->
+                AlertDialog.Builder(this).setTitle("编辑标签").setItems(names) { _,index ->
+                    editLabel(records[index])
+                }.show()
+            }
+        }
+        builder.show()
+    }
+
+    private fun editLabel(old: Label?) {
+        val fields=form()
+        val name=field(fields,"标签名称",old?.name.orEmpty())
+        name.isEnabled=old==null || account=="local"
+        val group=field(fields,"分组",old?.group.orEmpty())
+        val colors=palette.keys.toList()
+        val choices=colors.zip(listOf("蓝","绿","橙","紫","红","灰","黑")).map { (key,title) ->
+            android.text.SpannableStringBuilder().append(swatch(key)).append("  ").append(title)
+        }
+        val color=Spinner(this).apply {
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_item,choices).apply {
+                setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            }
+            setSelection(colors.indexOf(old?.color).coerceAtLeast(0))
+        }
+        fields.addView(TextView(this).apply { text="颜色" })
+        fields.addView(color)
+        val box=dialog(if (old==null) "新建标签" else "编辑标签",fields).setPositiveButton("保存",null).show()
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val title=name.text.toString().trim()
+            if (title.length !in 1..120) { name.error="请输入 1 到 120 个字符"; return@setOnClickListener }
+            if (title!=old?.name && title in catalog) { name.error="该标签已存在"; return@setOnClickListener }
+            if (busy || scanning) return@setOnClickListener message("请稍后重试")
+            val updated=Label(title,group.text.toString().trim(),colors[color.selectedItemPosition],old?.aliases.orEmpty())
+            box.dismiss()
+            if (old!=null && label==old.name) label=title
+            refresh { it.saveLabel(old,updated) }
         }
     }
 

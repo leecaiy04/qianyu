@@ -17,6 +17,9 @@ fun valid(path: String) = path.none { it == '\\' || it == '\u0000' } &&
     path.split('/').all { it.isNotEmpty() && it != "." && it != ".." }
 
 val batchName = Regex("qy1-[0-9]{15}-[a-f0-9]{32}-[a-f0-9]{64}\\.json")
+val palette=linkedMapOf("blue" to "#3266bd","green" to "#138468","orange" to "#b86314",
+    "purple" to "#8251bc","red" to "#c34757","grey" to "#607483","black" to "#343e54")
+data class Label(val name: String,val group: String="",val color: String="blue",val aliases: String="")
 data class Entry(val path: String, val uri: String = "", val tags: Set<String> = emptySet(),
                  val note: String = "", val star: Boolean = false, val inherited: Set<String> = emptySet()) {
     val directory get() = if (uri.isNotEmpty() && path.startsWith("inbox/")) "inbox/分享收件箱" else path.substringBeforeLast('/',"")
@@ -145,9 +148,34 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
-    fun labels(): List<String> = readableDatabase.rawQuery("""SELECT tag FROM state WHERE kind='link'
-        AND value IS NOT NULL UNION SELECT tag FROM folders ORDER BY tag""",null).use { rows ->
-        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    fun catalog(): List<Label> = readableDatabase.rawQuery("""SELECT names.name,definition.value FROM
+        (SELECT tag AS name FROM state WHERE kind='link' AND value IS NOT NULL
+        UNION SELECT tag FROM folders UNION SELECT path FROM state WHERE kind='tag' AND value IS NOT NULL) names
+        LEFT JOIN state definition ON definition.path=names.name AND definition.kind='tag' AND definition.tag=''""",null).use { rows ->
+        val result=mutableListOf<Label>()
+        while (rows.moveToNext()) {
+            val name=rows.getString(0)
+            val parts=if (rows.isNull(1)) null else JSONArray(rows.getString(1))
+            result.add(if (parts==null) Label(name) else Label(name,parts.getString(0),parts.getString(1),parts.getString(2)))
+        }
+        result.sortedWith(compareBy({it.group},{it.name}))
+    }
+
+    fun saveLabel(old: Label?, updated: Label) = transaction { db ->
+        val name=updated.name
+        require(name.isNotBlank() && name==name.trim() && name.length<=120 && '\n' !in name && updated.color in palette)
+        if (old?.name!=name) {
+            require(catalog().none { it.name==name }) { "该标签已存在" }
+            if (old!=null) {
+                require(account=="local") { "云端标签请在桌面端改名" }
+                db.execSQL("DELETE FROM state WHERE kind='link' AND tag=? AND value IS NULL",arrayOf(name))
+                db.execSQL("UPDATE state SET tag=? WHERE kind='link' AND tag=?",arrayOf(name,old.name))
+                db.execSQL("UPDATE folders SET tag=? WHERE tag=?",arrayOf(name,old.name))
+                db.execSQL("DELETE FROM state WHERE kind='tag' AND path=?",arrayOf(old.name))
+            }
+        } else if (old==updated) return@transaction
+        val value=JSONArray().put(updated.group).put(updated.color).put(updated.aliases)
+        commitChanges(JSONArray().put(JSONArray().put(JSONArray().put("tag").put(name)).put(value).put(stamp(name,"tag",""))))
     }
 
     fun directories(parent: String): List<String> {

@@ -18,6 +18,46 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun localLabelCenter() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("local.db")
+        Library(context,"local").use { library ->
+            val original=Label("计划","进度","orange")
+            library.saveLabel(null,original)
+            check(library.catalog().single()==original)
+            val file=Entry("年度/清单.txt")
+            library.index(sequenceOf(file),true)
+            library.edit(file,setOf("计划","其他"),"保留",true)
+            library.setFolder("年度",setOf("计划"))
+            check(runCatching { library.saveLabel(original,original.copy(name="其他")) }.isFailure)
+            val renamed=original.copy(name="进行中",color="green")
+            library.saveLabel(original,renamed)
+            val found=library.search("",true,0,label="进行中").single()
+            check(found.tags==setOf("进行中","其他") && found.note=="保留" && found.inherited==setOf("进行中"))
+            check(library.catalog().contains(renamed) && library.catalog().none { it.name=="计划" })
+            check(library.pending()==0)
+        }
+    }
+
+    @Test fun cloudLabelCenter() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("labels.db")
+        context.deleteDatabase("peer.db")
+        Library(context,"labels").use { library ->
+            val tag=Label("草稿","文稿","blue","初稿")
+            library.saveLabel(null,tag)
+            val updated=tag.copy(group="写作",color="purple")
+            library.saveLabel(tag,updated)
+            library.saveLabel(updated,updated)
+            check(runCatching { library.saveLabel(updated,updated.copy(name="新名称")) }.isFailure)
+            check(library.pending()==2)
+            Library(context,"peer").use { peer ->
+                library.flush { name,body -> peer.applyBatch(name,body) }
+                check(peer.catalog().single()==updated)
+            }
+        }
+    }
+
     @Test fun scopedBatch() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("scoped.db")
