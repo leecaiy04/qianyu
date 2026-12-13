@@ -20,7 +20,10 @@ TYPES = {
 EXTENSIONS = {ext: kind for kind, names in TYPES.items() for ext in names.split()}
 
 
-def data_dir():
+def data_dir(root=None):
+    """Return the per-library configuration directory."""
+    if root is not None:
+        return Path(root).resolve() / '.qianyu'
     if os.name == 'nt':
         return Path(os.environ.get('LOCALAPPDATA') or Path.home() / 'AppData/Local') / 'Qianyu'
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qianyu"
@@ -29,7 +32,7 @@ def data_dir():
 def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None):
     entries = {}
     folders = [root]
-    excluded = data_dir().resolve()
+    excluded = data_dir(root).resolve()
     errors = []
     while folders:
         folder = folders.pop()
@@ -80,10 +83,17 @@ def singletons(entries):
 class Library:
     def __init__(self, folder):
         self.root = Path(folder).resolve()
-        home = data_dir()
+        home = data_dir(self.root)
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
-        self.database = home / (digest + '.sqlite3')
+        self.database = home / 'index.sqlite3'
+        legacy = data_dir() / (digest + '.sqlite3')
+        if not self.database.exists() and legacy.exists():
+            try:
+                self.database.write_bytes(legacy.read_bytes())
+            except OSError:
+                if self.database.exists():
+                    self.database.unlink()
         self.db = sqlite3.connect(str(self.database), timeout=0.25)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""
