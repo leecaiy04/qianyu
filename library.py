@@ -6,6 +6,8 @@ from pathlib import Path
 import sqlite3
 import stat
 import time
+import tempfile
+from contextlib import closing
 
 
 COLORS = {"blue": "#3266bd", "green": "#138468", "orange": "#b86314",
@@ -80,20 +82,32 @@ def singletons(entries):
     return result
 
 
+def migrate_index(source, target):
+    with tempfile.TemporaryDirectory(dir=str(target.parent)) as staging:
+        snapshot = Path(staging) / 'index.sqlite3'
+        with closing(sqlite3.connect(source.as_uri() + '?mode=ro', uri=True)) as old:
+            with closing(sqlite3.connect(str(snapshot))) as new:
+                old.backup(new, pages=256)
+                if new.execute('PRAGMA quick_check').fetchone() != ('ok',):
+                    raise sqlite3.DatabaseError('旧索引未通过完整性检查')
+        if not target.exists():
+            os.replace(snapshot, target)
+
+
 class Library:
     def __init__(self, folder):
         self.root = Path(folder).resolve()
         home = data_dir(self.root)
+        if home.is_symlink() or '.qianyu' in self.root.parts:
+            raise OSError('不能将配置目录用作资料库或链接到其他目录')
         home.mkdir(mode=0o700, parents=True, exist_ok=True)
         digest = hashlib.sha256(os.fsencode(os.path.normcase(str(self.root)))).hexdigest()
         self.database = home / 'index.sqlite3'
         legacy = data_dir() / (digest + '.sqlite3')
+        if self.database.is_symlink():
+            raise OSError('索引不能为符号链接')
         if not self.database.exists() and legacy.exists():
-            try:
-                self.database.write_bytes(legacy.read_bytes())
-            except OSError:
-                if self.database.exists():
-                    self.database.unlink()
+            migrate_index(legacy.resolve(), self.database)
         self.db = sqlite3.connect(str(self.database), timeout=0.25)
         self.db.row_factory = sqlite3.Row
         self.db.executescript("""

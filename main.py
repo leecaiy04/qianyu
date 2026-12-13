@@ -419,7 +419,11 @@ class Window(Ui.QMainWindow):
         if self.worker or self.updating:
             return
         self.save_note()
-        library = Library(folder)
+        try:
+            library = Library(folder)
+        except (OSError, sqlite3.Error) as error:
+            Ui.QMessageBox.warning(self, '无法打开资料库', str(error))
+            return
         self.cloud.reset()
         self.listing.clearSelection()
         self.restore_selection = None
@@ -1311,6 +1315,8 @@ class Window(Ui.QMainWindow):
         menu.addAction('导入 TagLyst 文件名标签…', self.import_tags).setEnabled(idle)
         menu.addSeparator()
         menu.addAction('导出当前结果为 CSV…', lambda: self.output(True)).setEnabled(idle)
+        menu.addAction('打开当前库配置目录', lambda: Gui.QDesktopServices.openUrl(
+            Core.QUrl.fromLocalFile(str(self.library.database.parent))))
         menu.addAction('备份全库标签和备注…', lambda: self.output(False)).setEnabled(idle)
         menu.addAction('合并 JSON 备份…', self.restore).setEnabled(idle)
         history = menu.addMenu('本机恢复点')

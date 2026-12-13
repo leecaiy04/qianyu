@@ -1,6 +1,6 @@
-# 签屿 1.4.0
+# 签屿 1.4.1
 
-Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签筛选，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.0。
+Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签筛选，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.4.1。
 
 ## 1.4 使用要点
 
@@ -14,7 +14,7 @@ Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签�
 
 ## 在 Windows 上启动
 
-从 GitHub Actions 下载 `qianyu-windows-x64-` 开头的构建产物，解压后双击 `Qianyu-1.4.0-windows-x64.exe`。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.4.0-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
+从 GitHub Actions 下载 `qianyu-windows-x64-` 开头的构建产物，解压后双击 `Qianyu-1.4.1-windows-x64.exe`。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.4.1-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
 
 索引在 `%LOCALAPPDATA%\Qianyu`，不会跟随 EXE 移动。跨系统迁移时在旧库导出 JSON，复制原文件并保持目录结构不变，在新系统打开库扫描后合并 JSON。路径使用 `/` 保存，两端文件名大小写应保持一致。两套系统不直接共享 SQLite 文件。
 
@@ -25,7 +25,7 @@ Android 1.5.0-alpha5 支持后台扫描、Nextcloud 目录索引复用和标签�
 在安装包所在目录中执行：
 
 ```sh
-sudo apt install ./qianyu_1.4.0_all.deb
+sudo apt install ./qianyu_1.4.1_all.deb
 qianyu
 ```
 
@@ -36,7 +36,7 @@ qianyu
 依赖齐全时可免安装运行源码：
 
 ```sh
-tar -xzf qianyu-1.4.0-source.tar.gz
+tar -xzf qianyu-1.4.1-source.tar.gz
 cd qianyu
 python3 -B main.py
 ```
@@ -45,7 +45,7 @@ python3 -B main.py
 
 ## 自动打包与备份
 
-GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.4.0`）。在成功运行的 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
+GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.4.1`）。在成功运行的 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
 
 NAS Forgejo 只备份 Git 历史，不运行打包。维护机的 `origin` 配置了 GitHub 和 Forgejo 两个推送地址，拉取仍来自 GitHub。使用 `git push origin main` 同时推送，两端独立写入，失败时请检查并重试。该配置不会随克隆复制，在 GitHub 网页或其他设备产生的提交也不会自动备份；同步到维护机后需再次推送。Actions 产物不在 NAS 备份范围内。
 
@@ -93,6 +93,7 @@ NAS Forgejo 只备份 Git 历史，不运行打包。维护机的 `origin` 配�
 - 整库迁移：先备份 JSON，再带着原目录结构迁移文件；在新位置打开目录并等扫描完成，选择“合并 JSON 备份”。按相对路径匹配，不覆盖非空备注或已有同名标签定义，跳过未匹配的路径。若旧路径仍能在上次打开的库中选择，即使文件离线也可尝试导出缓存的元数据。
 - 每个资料库的主索引和本机配置默认存放在资料库根目录的 `.qianyu/`（类似 `.obsidian`），可随资料库一起备份或迁移。旧版本位于 `~/.local/share/qianyu/`（Windows 为 `%LOCALAPPDATA%\\Qianyu`）的索引会在首次打开时自动迁移。最近打开的路径由 Qt 用户设置保存。
 - 相同相对路径视为同一文件，即使被替换也会保留标签。移动或改名后，仅当新旧路径各自唯一且设备号、inode、大小、修改时间均一致时尝试自动关联。这是启发式识别，不能保证跨盘、同时改名和修改、重挂载等情况。无法确认时旧记录保留在“失联文件”。
-- 请避免多个窗口同时编辑同一个库。不要把 SQLite 数据目录放进同步盘让多人并发写入。
+- 在「… → 打开当前库配置目录」核对当前库。父库会收录子库的普通文件，但跳过所有层级的隐藏目录；分别打开时，各库的标注独立。迁移前关闭旧版，旧数据库保留不删除。
+- 使用 Nextcloud 桌面客户端时，请在所有设备排除各级 `.qianyu/`，避免同步正在写入的 SQLite、正文索引和本机配置。跨设备标注请走签屿专用同步目录。不要同时打开同一库或直接打开不可信的资料库。
 
 使用的 Lucide 图标来自 `lucide-static` 0.468.0，许可见 `icons/LICENSE`。研究依据和验证范围见 `RESEARCH.md`。
