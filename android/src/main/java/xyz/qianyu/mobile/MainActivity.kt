@@ -516,26 +516,64 @@ class MainActivity : Activity() {
             return target
         }
         val root=directory("资料目录",cloud?.root ?: prefs.getString("root","")!!)
-        val remote=directory("同步目录",cloud?.journal ?: prefs.getString("journal","")!!)
-        remote.hint="新库示例：QianyuSync/工作资料"
-        val create=CheckBox(this).apply { text="同步目录不存在时创建（含上级目录）" }
-        fields.addView(create)
+        val summary=TextView(this).apply { setTextIsSelectable(true) }
+        fields.addView(summary)
+        val custom=CheckBox(this).apply { text="高级：指定旧版同步路径" }
+        fields.addView(custom)
+        val remote=EditText(this).apply { setSingleLine(); hint="例如 QianyuSync/工作资料" }
+        fields.addView(remote)
+        val browseOld=Button(this).apply {
+            text="浏览旧版同步路径"
+            setOnClickListener {
+                val client=try {
+                    Cloud(site.text.toString().trim(),user.text.toString().trim(),"","",password.text.toString())
+                } catch (failure: Exception) { message("请先填写站点、用户 ID 和应用密码"); return@setOnClickListener }
+                browse(client,remote)
+            }
+        }
+        fields.addView(browseOld)
+        fun path()=root.text.toString().trim('/')
+        fun previous()=savedJournal(prefs,site.text.toString().trim(),user.text.toString().trim(),path())
+        fun updatePath() {
+            val saved=previous()
+            custom.isChecked=false
+            remote.setText(saved.orEmpty())
+            summary.text=when {
+                path().isBlank() -> "同步数据：待选择资料目录"
+                saved!=null && saved!=defaultJournal(path()) -> "同步数据（沿用旧库）：$saved"
+                else -> "同步数据：${defaultJournal(path())}"
+            }
+        }
+        custom.setOnCheckedChangeListener { _,checked ->
+            remote.visibility=if (checked) View.VISIBLE else View.GONE
+            browseOld.visibility=remote.visibility
+            summary.visibility=if (checked) View.GONE else View.VISIBLE
+        }
+        remote.visibility=View.GONE
+        browseOld.visibility=View.GONE
+        val watcher=object: android.text.TextWatcher {
+            override fun beforeTextChanged(text: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(text: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(text: android.text.Editable?) { updatePath() }
+        }
+        listOf(site,user,root).forEach { it.addTextChangedListener(watcher) }
+        updatePath()
         val box=dialog("Nextcloud",fields).setPositiveButton("连接并同步",null).show()
         box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
-            if (root.text.toString().trim('/').isBlank() || remote.text.toString().trim('/').isBlank()) {
-                message("请选择资料目录，并填写该库专用的同步目录")
+            val journal=if (custom.isChecked) remote.text.toString().trim('/') else previous() ?: defaultJournal(path())
+            if (path().isBlank() || journal.isBlank()) {
+                message(if (path().isBlank()) "请选择资料目录" else "请选择旧版同步路径")
                 return@setOnClickListener
             }
             val client=try {
-                Cloud(site.text.toString().trim(),user.text.toString().trim(),root.text.toString().trim('/'),
-                    remote.text.toString().trim('/'),password.text.toString())
-            } catch (failure: Exception) { message("请核对站点和账号，两个目录不能相同或互相包含"); return@setOnClickListener }
+                Cloud(site.text.toString().trim(),user.text.toString().trim(),path(),journal,password.text.toString())
+            } catch (failure: Exception) { message("请核对站点和账号，旧版同步路径应在资料目录之外"); return@setOnClickListener }
             box.dismiss()
             cloud=client
             account=client.account
             page=0
             filter=""; label=null
-            synchronize(create.isChecked)
+            synchronize(journal==defaultJournal(client.root))
         }
     }
 

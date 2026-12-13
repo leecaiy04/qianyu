@@ -1,6 +1,7 @@
 package xyz.qianyu.mobile
 
 import android.net.Uri
+import android.content.SharedPreferences
 import android.os.CancellationSignal
 import android.util.Xml
 import okhttp3.Credentials
@@ -12,6 +13,29 @@ import okhttp3.ResponseBody
 import org.xmlpull.v1.XmlPullParser
 import java.io.OutputStream
 import java.util.ArrayDeque
+
+fun defaultJournal(root: String)="$root/.qianyu-sync"
+
+private fun libraryKey(site: String,user: String,root: String)=
+    "journal."+listOf(site.trimEnd('/').toHttpUrl().toString(),user,root).joinToString("\u0000").toByteArray().digest()
+
+fun savedJournal(prefs: SharedPreferences,site: String,user: String,root: String): String? {
+    val key=runCatching { libraryKey(site,user,root) }.getOrNull() ?: return null
+    prefs.getString(key,null)?.let { return it }
+    val previous=prefs.getString("site",null) ?: return null
+    if (prefs.getString("root",null)!=root || prefs.getString("user",null)!=user) return null
+    return if (libraryKey(previous,user,root)==key) prefs.getString("journal",null) else null
+}
+
+fun rememberJournal(prefs: SharedPreferences,client: Cloud): SharedPreferences.Editor {
+    val editor=prefs.edit()
+    val previous=prefs.getString("site",null)
+    val user=prefs.getString("user",null)
+    val root=prefs.getString("root",null)
+    if (previous!=null && user!=null && root!=null)
+        editor.putString(libraryKey(previous,user,root),prefs.getString("journal",null))
+    return editor.putString(libraryKey(client.site,client.user,client.root),client.journal)
+}
 
 class Cloud(val site: String, val user: String, val root: String, val journal: String, password: String,
             builder: OkHttpClient.Builder=OkHttpClient.Builder()) {
@@ -25,7 +49,10 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         require(valid(user) && '/' !in user && ':' !in user && password.isNotEmpty()) { "请填写用户 ID 和应用密码" }
         if (root.isNotEmpty() || journal.isNotEmpty()) {
             require(valid(root) && valid(journal)) { "请填写有效的资料目录和同步目录" }
-            require(!"$journal/".startsWith("$root/") && !"$root/".startsWith("$journal/")) { "资料目录和同步目录必须分开" }
+            require((root.split('/')+journal.split('/')).none { it.equals(".qianyu",true) }) { "不能使用本机配置目录" }
+            require(root.split('/').none { it.equals(".qianyu-sync",true) }) { "不能把同步数据作为资料目录" }
+            require(journal==defaultJournal(root) || (!"$journal/".startsWith("$root/",true) &&
+                !"$root/".startsWith("$journal/",true))) { "旧同步路径必须在资料目录之外" }
         }
     }
 
@@ -112,7 +139,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         signal.setOnCancelListener { client.dispatcher.cancelAll() }
         try {
             signal.throwIfCanceled()
-            return list(path).filterValues { it }.keys.sorted()
+            return list(path).filter { (name,folder) -> folder && !name.equals(".qianyu",true) && !name.equals(".qianyu-sync",true) }.keys.sorted()
         } catch (missing: Missing) {
             if (path.isEmpty()) error("404：无法打开网盘根目录，请检查 HTTPS 站点根地址和用户 ID（不是显示名称）")
             throw missing
@@ -121,7 +148,12 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
 
     private fun journalFiles(create: Boolean, signal: CancellationSignal): Map<String,Boolean> {
         try { return list(journal) } catch (missing: Missing) {
-            check(create) { "404：找不到同步目录 $journal。请核对路径，或在连接时勾选创建同步目录。" }
+            check(create) { "404：找不到同步数据 $journal。请核对旧库路径，或恢复原有记录。" }
+        }
+        if (journal==defaultJournal(root)) {
+            signal.throwIfCanceled()
+            request("$journal/","MKCOL") { Unit }
+            return list(journal)
         }
         var path=""
         for (part in journal.split('/')) {

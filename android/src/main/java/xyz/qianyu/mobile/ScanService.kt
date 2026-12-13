@@ -21,7 +21,7 @@ class ScanTask(val cloud: Cloud?=null, val tree: Uri?=null, val create: Boolean=
         Library(context,account).use { library ->
             if (cloud!=null) {
                 cloud.sync(library,create,signal,force,report)
-                prefs.edit().putString("cloud",account).putString("active",account)
+                rememberJournal(prefs,cloud).putString("cloud",account).putString("active",account)
                     .putString("site",cloud.site).putString("user",cloud.user).putString("root",cloud.root)
                     .putString("journal",cloud.journal).apply()
             } else {

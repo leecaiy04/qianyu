@@ -18,6 +18,61 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun journalPreferenceUpgrade() {
+        val prefs=InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("upgrade-test",0)
+        val site="https://example.invalid"
+        prefs.edit().clear().putString("site",site).putString("user","test").putString("root","工作资料")
+            .putString("journal","QianyuSync/工作资料").apply()
+        val next=Cloud(site,"test","照片",defaultJournal("照片"),"test")
+        rememberJournal(prefs,next).putString("root",next.root).putString("journal",next.journal).apply()
+        check(savedJournal(prefs,"$site/","test","工作资料")=="QianyuSync/工作资料")
+        check(savedJournal(prefs,site,"test","照片")=="照片/.qianyu-sync")
+        check(savedJournal(prefs,site,"other","工作资料")==null)
+        check(savedJournal(prefs,"https://other.invalid","test","工作资料")==null)
+        for (path in listOf("照片","照片/其他","照片/.qianyu","照片/.qianyu-sync/其他")) {
+            check(runCatching { Cloud(site,"test","照片",path,"test") }.isFailure)
+        }
+    }
+
+    @Test fun hiddenJournal() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        var exists=false
+        var created=0
+        val builder=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            val href=request.url.encodedPath
+            val path=href.substringAfter("/files/test/")
+            check(path=="docs/" || path=="docs/.qianyu-sync/")
+            val code=when {
+                request.method=="MKCOL" -> {
+                    check(path=="docs/.qianyu-sync/")
+                    exists=true
+                    created++
+                    201
+                }
+                path!="docs/" && !exists -> 404
+                else -> 207
+            }
+            fun folder(name: String)="""<d:response><d:href>$href$name</d:href><d:propstat><d:prop>
+                <d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response>"""
+            val children=if (path=="docs/" && exists && request.header("Depth")=="1")
+                folder(".qianyu/")+folder(".qianyu-sync/") else ""
+            val xml="""<d:multistatus xmlns:d="DAV:">${folder("")}$children</d:multistatus>"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("test").body(xml.toResponseBody()).build()
+        }
+        val cloud=Cloud("https://example.invalid","test","docs",defaultJournal("docs"),"test",builder)
+        context.deleteDatabase("${cloud.account}.db")
+        Library(context,cloud.account).use { library ->
+            cloud.sync(library,true,CancellationSignal()) {}
+            check(created==1 && cloud.folders("docs",CancellationSignal()).isEmpty())
+            library.edit(Entry("note.txt"),setOf("标签"),"",false)
+            library.flush { _,_ -> }
+            exists=false
+            check(runCatching { cloud.sync(library,true,CancellationSignal()) {} }.isFailure)
+            check(created==1)
+        }
+    }
+
     @Test fun pdfPages() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val file=File.createTempFile("pages",".pdf",context.cacheDir)
