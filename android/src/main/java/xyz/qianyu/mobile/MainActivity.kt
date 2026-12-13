@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.os.CancellationSignal
 import android.provider.OpenableColumns
 import android.text.InputType
 import android.view.Gravity
@@ -22,6 +23,12 @@ class MainActivity : Activity() {
     private var cloud: Cloud? = null
     private var page = 0
     private var busy = false
+    private var scanSignal: CancellationSignal?=null
+    private lateinit var cancel: Button
+    private lateinit var filterButton: Button
+    private var filter=""
+    private var label: String?=null
+    private var labels=emptyList<String>()
     private var destination: String? = null
     private var items = listOf<Entry>()
     private lateinit var list: ListView
@@ -84,6 +91,26 @@ class MainActivity : Activity() {
         star=CheckBox(this).apply { text="星标"; setOnCheckedChangeListener { _,_ -> reload.run() } }
         filters.addView(star)
         layout.addView(filters)
+        val shortcuts=row()
+        for (option in listOf("全部","未贴标","有备注")) shortcuts.flex(Button(this).apply {
+            text=option
+            setOnClickListener { if (!busy) selectFilter(if (option=="全部") "" else option) }
+        })
+        filterButton=Button(this).apply {
+            text="标签"
+            isAllCaps=false
+            setSingleLine()
+            ellipsize=android.text.TextUtils.TruncateAt.END
+            setOnClickListener {
+                if (busy) return@setOnClickListener
+                if (labels.isEmpty()) message("当前资料库暂无标签") else {
+                    AlertDialog.Builder(this@MainActivity).setTitle("按标签筛选")
+                        .setItems(labels.toTypedArray()) { _,index -> selectFilter("",labels[index]) }.show()
+                }
+            }
+        }
+        shortcuts.flex(filterButton)
+        layout.addView(shortcuts)
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate=true }
         layout.addView(progress,-1,dp(4))
         val body=FrameLayout(this)
@@ -118,8 +145,19 @@ class MainActivity : Activity() {
         list.setOnItemClickListener { _,_,index,_ -> if (!busy) edit(items[index]) }
         layout.addView(body,LinearLayout.LayoutParams(-1,0,1f))
         val footer=row()
-        status=TextView(this).apply { textSize=13f; setOnClickListener { if (!busy) settings() } }
+        status=TextView(this).apply { textSize=13f; maxLines=2; setOnClickListener { if (!busy) settings() } }
         footer.flex(status)
+        cancel=Button(this).apply {
+            text="取消"
+            visibility=View.GONE
+            setOnClickListener {
+                val signal=scanSignal ?: return@setOnClickListener
+                isEnabled=false
+                status.text="正在取消…"
+                Thread { signal.cancel() }.start()
+            }
+        }
+        footer.addView(cancel)
         previous=tool(R.drawable.left,"上一页") { page--; refresh() }
         next=tool(R.drawable.right,"下一页") { page++; refresh() }
         footer.addView(previous); footer.addView(next)
@@ -147,9 +185,33 @@ class MainActivity : Activity() {
         }.show()
     }
 
+    private fun selectFilter(value: String, tag: String?=null) {
+        filter=value
+        label=tag
+        reload.run()
+    }
+
+    private fun scan(action: (Library,CancellationSignal,(String)->Unit)->Unit) {
+        if (busy) return
+        val signal=CancellationSignal()
+        scanSignal=signal
+        cancel.visibility=View.VISIBLE
+        cancel.isEnabled=true
+        refresh { library ->
+            var last=0L
+            action(library,signal) { text ->
+                val now=android.os.SystemClock.elapsedRealtime()
+                if (now-last>=150) {
+                    last=now
+                    runOnUiThread { if (scanSignal===signal && !signal.isCanceled) status.text=text }
+                }
+            }
+        }
+    }
+
     private fun refreshTrees() {
         val trees=prefs.getStringSet("trees",emptySet()).orEmpty()
-        refresh { library -> trees.forEach { documents.scan(Uri.parse(it),library) } }
+        scan { library,signal,report -> trees.forEach { documents.scan(Uri.parse(it),library,signal,report) } }
     }
 
     private fun refresh(action: ((Library) -> Unit)? = null) {
@@ -160,6 +222,10 @@ class MainActivity : Activity() {
         val starred=star.isChecked
         val offset=page*100
         val selected=account
+        val signal=scanSignal
+        val selectedFilter=filter
+        val tag=label
+        filterButton.text=tag?.let { "#$it" } ?: "标签"
         val local=selected=="local"
         add.visibility=if (local) View.VISIBLE else View.GONE
         sync.visibility=if (local && prefs.getStringSet("trees",emptySet()).orEmpty().isEmpty()) View.GONE else View.VISIBLE
@@ -169,20 +235,32 @@ class MainActivity : Activity() {
             var error: String?=null
             var pending=0
             var folders=emptyMap<String,Set<String>>()
+            var available=emptyList<String>()
             val result=runCatching {
                 Library(applicationContext,selected).use { library ->
-                    try { action?.invoke(library) } catch (failure: Exception) { error=failure.message ?: "操作失败" }
+                    try { action?.invoke(library) } catch (failure: Exception) {
+                        error=if (signal?.isCanceled==true) "已取消" else failure.message ?: "操作失败"
+                    }
                     pending=library.pending()
                     folders=library.folders()
-                    library.search(query,starred,offset)
+                    available=library.labels()
+                    library.search(query,starred,offset,selectedFilter,tag)
                 }
             }
             runOnUiThread {
                 if (isDestroyed) return@runOnUiThread
                 busy=false
+                scanSignal=null
+                cancel.visibility=View.GONE
+                labels=available
                 rules=folders
                 progress.visibility=View.INVISIBLE
-                error?.let { message(it) }
+                error?.let { reason ->
+                    if (!local && signal!=null && !signal.isCanceled && !isFinishing)
+                        AlertDialog.Builder(this).setTitle("Nextcloud 同步失败").setMessage(reason)
+                            .setPositiveButton("修改设置") { _,_ -> connect() }.setNegativeButton("关闭",null).show()
+                    else message(reason)
+                }
                 if (query!=search.query.toString() || star.isChecked!=starred) { reload.run(); return@runOnUiThread }
                 val rows=result.getOrElse { message("无法读取本机索引"); emptyList() }
                 if (rows.isEmpty() && page>0) { page--; refresh(); return@runOnUiThread }
@@ -191,7 +269,8 @@ class MainActivity : Activity() {
                 list.setSelection(0)
                 previous.isEnabled=page>0
                 next.isEnabled=rows.size>100
-                status.text="$source · 第 ${page+1} 页" + if (pending>0) " · $pending 批待同步" else ""
+                status.text=listOf(source,selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
+                    if (pending>0) "$pending 批待同步" else "").filter { it.isNotBlank() }.joinToString(" · ")
             }
         }
     }
@@ -212,7 +291,7 @@ class MainActivity : Activity() {
                 cloud=null
                 account=if (index==0) "local" else saved!!
                 prefs.edit().putString("active",account).apply()
-                page=0; refresh()
+                selectFilter("")
             }
         }.show()
     }
@@ -227,14 +306,16 @@ class MainActivity : Activity() {
 
     private fun connect() {
         val fields=form()
-        val site=field(fields,"HTTPS 站点",prefs.getString("site","https://")!!)
-        val user=field(fields,"用户 ID",prefs.getString("user","")!!)
+        val site=field(fields,"HTTPS 站点",cloud?.site ?: prefs.getString("site","https://")!!)
+        val user=field(fields,"用户 ID",cloud?.user ?: prefs.getString("user","")!!)
         val password=field(fields,"应用密码（仅本次会话）").apply {
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled=false
         }
-        val root=field(fields,"资料目录",prefs.getString("root","工作资料")!!)
-        val remote=field(fields,"签屿同步目录",prefs.getString("journal","QianyuSync/工作资料")!!)
+        val root=field(fields,"已有资料目录（相对网盘根目录）",cloud?.root ?: prefs.getString("root","工作资料")!!)
+        val remote=field(fields,"签屿专用同步目录",cloud?.journal ?: prefs.getString("journal","QianyuSync/工作资料")!!)
+        val create=CheckBox(this).apply { text="同步目录不存在时创建（含上级目录）" }
+        fields.addView(create)
         val box=dialog("Nextcloud",fields).setPositiveButton("连接并同步",null).show()
         box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val client=try {
@@ -245,14 +326,15 @@ class MainActivity : Activity() {
             cloud=client
             account=client.account
             page=0
-            synchronize()
+            filter=""; label=null
+            synchronize(create.isChecked)
         }
     }
 
-    private fun synchronize() {
+    private fun synchronize(create: Boolean=false) {
         val client=cloud ?: return
-        refresh { library ->
-            client.sync(library,true)
+        scan { library,signal,report ->
+            client.sync(library,create,signal,report)
             prefs.edit().putString("cloud",client.account).putString("active",client.account)
                 .putString("site",client.site).putString("user",client.user).putString("root",client.root)
                 .putString("journal",client.journal).apply()
@@ -358,9 +440,9 @@ class MainActivity : Activity() {
         } else if (code==3) {
             val tree=data.data ?: return
             account="local"; page=0
-            refresh { library ->
+            scan { library,signal,report ->
                 contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                documents.scan(tree,library)
+                documents.scan(tree,library,signal,report)
                 val trees=prefs.getStringSet("trees",emptySet()).orEmpty() + tree.toString()
                 prefs.edit().putStringSet("trees",trees).apply()
                 runOnUiThread { sync.visibility=View.VISIBLE }
@@ -382,6 +464,7 @@ class MainActivity : Activity() {
     }
     override fun onDestroy() {
         search.removeCallbacks(reload)
+        scanSignal?.let { signal -> Thread { signal.cancel() }.start() }
         worker.shutdownNow()
         super.onDestroy()
     }

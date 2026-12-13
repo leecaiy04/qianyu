@@ -4,12 +4,76 @@ import android.content.Intent
 import android.content.ContentValues
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.CancellationSignal
+import android.os.OperationCanceledException
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 import java.io.File
 
 class SyncTest {
+    @Test fun largeScan() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("scan.db")
+        Library(context,"scan").use { library ->
+            library.index(sequenceOf(Entry("other/keep"),Entry("tree/old")),true)
+            val signal=CancellationSignal()
+            val failure=runCatching {
+                library.scan("tree",signal,{}) { emit ->
+                    repeat(513) { emit(Entry("tree/$it")) }
+                    signal.cancel()
+                }
+            }.exceptionOrNull()
+            check(failure is OperationCanceledException && library.search("old",false,0).size==1)
+            library.scan("tree",CancellationSignal(),{}) { emit -> repeat(10000) { emit(Entry("tree/$it")) } }
+            check(library.search("",false,10000).size==1 && library.search("old",false,0).isEmpty())
+            library.setFolder("tree",setOf("资料"))
+            check(library.search("",false,0,"未贴标").single().path=="other/keep")
+            check(library.search("",false,9900,label="资料").size==100)
+            library.edit(Entry("other/keep"),setOf("资料库"),"备注",false)
+            check(library.search("",false,0,"有备注").single().path=="other/keep")
+            check(library.search("",false,0,label="资料库").single().path=="other/keep")
+        }
+    }
+
+    @Test fun firstCloudConnection() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val folders=mutableSetOf("工作资料")
+        var denied=0
+        val builder=OkHttpClient.Builder().addInterceptor { chain ->
+            val request=chain.request()
+            val href=request.url.encodedPath
+            val path=Uri.decode(href).substringAfter("/files/test/").trimEnd('/')
+            val code=when {
+                denied!=0 -> denied
+                request.method=="MKCOL" -> { folders.add(path); 201 }
+                path in folders -> 207
+                else -> 404
+            }
+            val xml="""<d:multistatus xmlns:d="DAV:"><d:response><d:href>$href</d:href><d:propstat><d:prop>
+                <d:resourcetype><d:collection/></d:resourcetype></d:prop></d:propstat></d:response></d:multistatus>"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("test").body(xml.toResponseBody()).build()
+        }
+        val cloud=Cloud("https://example.invalid:45443/","test","工作资料","QianyuSync/工作资料","test",builder)
+        context.deleteDatabase("${cloud.account}.db")
+        Library(context,cloud.account).use { library ->
+            fun connect(create: Boolean)=runCatching { cloud.sync(library,create,CancellationSignal()) {} }
+            check(connect(false).exceptionOrNull()?.message?.contains("404")==true && folders.size==1)
+            for (code in listOf(401,403)) {
+                denied=code
+                check(connect(true).exceptionOrNull()?.message?.contains("$code")==true)
+            }
+            denied=0
+            connect(true).getOrThrow()
+            check(folders==setOf("工作资料","QianyuSync","QianyuSync/工作资料"))
+            connect(false).getOrThrow()
+        }
+    }
+
     @Test fun directoryLabels() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("folders.db")

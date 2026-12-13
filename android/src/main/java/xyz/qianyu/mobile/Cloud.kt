@@ -1,6 +1,7 @@
 package xyz.qianyu.mobile
 
 import android.net.Uri
+import android.os.CancellationSignal
 import android.util.Xml
 import okhttp3.Credentials
 import okhttp3.HttpUrl.Companion.toHttpUrl
@@ -12,11 +13,12 @@ import org.xmlpull.v1.XmlPullParser
 import java.io.OutputStream
 import java.util.ArrayDeque
 
-class Cloud(val site: String, val user: String, val root: String, val journal: String, password: String) {
+class Cloud(val site: String, val user: String, val root: String, val journal: String, password: String,
+            builder: OkHttpClient.Builder=OkHttpClient.Builder()) {
     private val base = site.trimEnd('/').toHttpUrl()
     val account = listOf(base.toString(),user,root,journal).joinToString("\u0000").toByteArray().digest()
     private val auth = Credentials.basic(user,password,Charsets.UTF_8)
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+    private val client = builder.followRedirects(false).followSslRedirects(false).build()
 
     init {
         require(base.isHttps && base.username.isEmpty() && base.password.isEmpty() && base.query==null && base.fragment==null) { "请填写 HTTPS 站点根地址" }
@@ -26,11 +28,12 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
 
     private fun url(path: String) = base.newBuilder().addPathSegments("remote.php/dav/files/$user/$path").build()
 
-    private fun <Result> request(path: String, method: String, content: ByteArray? = null,
+    private class Missing(val path: String): Exception("404：找不到 $path，请核对用户 ID 和目录路径")
+    private fun <Result> request(path: String, method: String, content: ByteArray? = null, depth: Int=1,
                                  read: (ResponseBody) -> Result): Result {
         check(!Thread.currentThread().isInterrupted)
         val builder = Request.Builder().url(url(path)).header("Authorization",auth)
-        if (method=="PROPFIND") builder.header("Depth","1").header("Content-Type","application/xml; charset=utf-8")
+        if (method=="PROPFIND") builder.header("Depth",depth.toString()).header("Content-Type","application/xml; charset=utf-8")
         if (method=="PUT") builder.header("If-None-Match","*").header("Content-Type","application/json")
         val request = builder.method(method,content?.toRequestBody()).build()
         client.newCall(request).execute().use { response ->
@@ -39,10 +42,18 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
             } else {
                 val accepted = when (method) {
                     "PROPFIND" -> response.code==207
+                    "MKCOL" -> response.code==201 || response.code==405
                     "PUT" -> response.code==201 || response.code==204
                     else -> response.code==200
                 }
-                check(accepted) { "Nextcloud ${response.code}：请检查应用密码、目录和权限" }
+                if (!accepted) when (response.code) {
+                    401 -> error("401：认证失败，请核对用户 ID 和应用密码")
+                    403 -> error("403：服务器拒绝 $method，请检查 $path 的访问权限")
+                    404 -> throw Missing(path)
+                    409 -> error("409：无法创建 $path，请检查上级目录")
+                    in 300..399 -> error("站点发生重定向，请填写最终 HTTPS 根地址")
+                    else -> error("Nextcloud ${response.code}：$method $path")
+                }
             }
             return read(checkNotNull(response.body))
         }
@@ -55,9 +66,9 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
     }
     private fun bytes(path: String) = request(path,"GET",read=::limited)
 
-    private fun list(path: String): Map<String,Boolean> {
+    private fun list(path: String, depth: Int=1): Map<String,Boolean> {
         val xml = """<d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/></d:prop></d:propfind>"""
-        val data = request("$path/","PROPFIND",xml.toByteArray(),::limited)
+        val data = request("$path/","PROPFIND",xml.toByteArray(),depth,::limited)
         val prefix = Uri.decode(url("$path/").encodedPath)
         val parser = Xml.newPullParser()
         val children = mutableMapOf<String,Boolean>()
@@ -84,26 +95,60 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         return children
     }
 
-    fun sync(library: Library, refresh: Boolean) {
+    private fun journalFiles(create: Boolean, signal: CancellationSignal): Map<String,Boolean> {
+        try { return list(journal) } catch (missing: Missing) {
+            check(create) { "404：找不到同步目录 $journal。请核对路径，或在连接时勾选创建同步目录。" }
+        }
+        var path=""
+        for (part in journal.split('/')) {
+            signal.throwIfCanceled()
+            path=if (path.isEmpty()) part else "$path/$part"
+            try { list(path,0) } catch (missing: Missing) {
+                signal.throwIfCanceled()
+                request("$path/","MKCOL") { Unit }
+                list(path,0)
+            }
+        }
+        return list(journal)
+    }
+
+    fun sync(library: Library, create: Boolean, signal: CancellationSignal, progress: (String)->Unit) {
         require(library.account==account)
-        val names = list(journal).keys.filter { batchName.matches(it) }.sorted()
-        require(names.isNotEmpty()) { "同步目录为空，请先从桌面版同步一次" }
-        if (refresh) {
+        signal.setOnCancelListener { client.dispatcher.cancelAll() }
+        try {
+            signal.throwIfCanceled()
+            progress("检查资料目录：$root")
+            try { list(root,0) } catch (missing: Missing) {
+                error("404：找不到资料目录 $root，请填写网盘中已有的文件夹并核对用户 ID")
+            }
+            signal.throwIfCanceled()
+            val remote=journalFiles(create && !library.hasSynced(),signal)
+            val names=remote.filter { !it.value && batchName.matches(it.key) }.keys.sorted()
+            check(names.isNotEmpty() || remote.isEmpty()) { "同步目录中有其他文件，请选择专用的空目录" }
+            check(names.isNotEmpty() || !library.hasSynced()) { "同步目录的历史记录已丢失，请核对并恢复后再同步" }
             val folders = ArrayDeque<String>()
             folders.add(root)
-            val files = mutableListOf<Entry>()
-            while (folders.isNotEmpty()) {
-                val current = folders.removeFirst()
-                for ((name,folder) in list(current)) {
-                    if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
-                    val path = "$current/$name"
-                    if (folder) folders.add(path) else files.add(Entry(path.removePrefix("$root/")))
+            library.scan(null,signal,progress) { emit ->
+                while (folders.isNotEmpty()) {
+                    signal.throwIfCanceled()
+                    val current = folders.removeFirst()
+                    for ((name,folder) in list(current)) {
+                        if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
+                        val path = "$current/$name"
+                        if (folder) folders.add(path) else emit(Entry(path.removePrefix("$root/")))
+                    }
                 }
             }
-            library.index(files.asSequence(),true)
-        }
-        for (name in names) if (!library.known(name)) library.applyBatch(name,bytes("$journal/$name"))
-        library.flush { name,body -> request("$journal/$name","PUT",body) { Unit } }
+            progress("同步标签和备注")
+            for (name in names) {
+                signal.throwIfCanceled()
+                if (!library.known(name)) library.applyBatch(name,bytes("$journal/$name"))
+            }
+            library.flush { name,body ->
+                signal.throwIfCanceled()
+                request("$journal/$name","PUT",body) { Unit }
+            }
+        } finally { signal.setOnCancelListener(null) }
     }
 
     fun download(path: String, output: OutputStream) {

@@ -3,6 +3,7 @@ package xyz.qianyu.mobile
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.os.CancellationSignal
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.MessageDigest
@@ -67,10 +68,49 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         entries.forEach { db.execSQL("INSERT OR REPLACE INTO files VALUES(?,?)", arrayOf(it.path,it.uri)) }
     }
 
+    fun scan(subtree: String?, signal: CancellationSignal, progress: (String)->Unit, walk: ((Entry)->Unit)->Unit) {
+        val db=writableDatabase
+        val batch=ArrayList<Entry>(256)
+        var count=0
+        db.execSQL("CREATE TEMP TABLE scanned(path TEXT PRIMARY KEY,uri TEXT)")
+        try {
+            db.compileStatement("INSERT OR REPLACE INTO scanned VALUES(?,?)").use { insert ->
+                fun flushBatch() {
+                    transaction {
+                        for (entry in batch) {
+                            signal.throwIfCanceled()
+                            insert.bindString(1,entry.path)
+                            insert.bindString(2,entry.uri)
+                            insert.executeInsert()
+                        }
+                    }
+                    batch.clear()
+                }
+                walk { entry ->
+                    signal.throwIfCanceled()
+                    batch.add(entry)
+                    count++
+                    if (batch.size==256) flushBatch()
+                    if (count==1 || count%64==0) progress("扫描中 · $count 个文件")
+                }
+                if (batch.isNotEmpty()) flushBatch()
+            }
+            progress("更新索引 · $count 个文件")
+            transaction {
+                signal.throwIfCanceled()
+                if (subtree==null) db.execSQL("DELETE FROM files")
+                else db.execSQL("DELETE FROM files WHERE path>=? AND path<?",arrayOf("$subtree/","$subtree"+"0"))
+                db.execSQL("INSERT OR REPLACE INTO files SELECT path,uri FROM scanned")
+                signal.throwIfCanceled()
+            }
+        } finally { db.execSQL("DROP TABLE IF EXISTS temp.scanned") }
+    }
+
     private fun scalar(sql: String, vararg args: String) = readableDatabase.rawQuery(sql,args).use {
         if (it.moveToFirst()) it.getString(0) else null
     }
     fun pending() = scalar("SELECT count(*) FROM log WHERE body IS NOT NULL")!!.toInt()
+    fun hasSynced() = scalar("SELECT 1 FROM log WHERE body IS NULL LIMIT 1")!=null
     fun known(name: String) = scalar("SELECT name FROM log WHERE name=?",name) != null
     fun flush(send: (String,ByteArray) -> Unit) {
         while (true) {
@@ -83,10 +123,23 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
-    fun search(query: String, starred: Boolean, offset: Int): List<Entry> {
+    fun labels(): List<String> = readableDatabase.rawQuery("""SELECT tag FROM state WHERE kind='link'
+        AND value IS NOT NULL UNION SELECT tag FROM folders ORDER BY tag""",null).use { rows ->
+        buildList { while (rows.moveToNext()) add(rows.getString(0)) }
+    }
+
+    fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null): List<Entry> {
         val args = mutableListOf<String>()
         val where = StringBuilder("1")
         if (starred) where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='star' AND value IS NOT NULL)")
+        if (filter=="有备注") where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='note' AND value IS NOT NULL)")
+        if (filter=="未贴标" || label!=null) {
+            val match=if (label==null) "" else " AND tag=?"
+            where.append(if (label==null) " AND NOT (" else " AND (")
+            where.append("""EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL $match)
+                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 $match))""")
+            if (label!=null) args.addAll(listOf(label,label))
+        }
         for (word in query.split(' ').filter { it.isNotBlank() }.take(12)) {
             where.append(""" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state
                 WHERE path=f.path AND value IS NOT NULL AND (instr(lower(tag),lower(?)) OR (kind='note' AND instr(lower(value),lower(?)))))

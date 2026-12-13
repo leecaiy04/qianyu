@@ -7,6 +7,7 @@ import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.net.Uri
+import android.os.CancellationSignal
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
@@ -69,37 +70,46 @@ class Documents(private val context: Context) {
         }
     }
 
-    fun scan(tree: Uri, library: Library) {
+    fun scan(tree: Uri, library: Library, signal: CancellationSignal, progress: (String)->Unit) {
         require(library.account=="local")
+        signal.throwIfCanceled()
         val key = tree.toString().toByteArray().digest().take(16)
         val root = DocumentsContract.getTreeDocumentId(tree)
         val uri = DocumentsContract.buildDocumentUriUsingTree(tree,root)
-        val title = resolver.query(uri,arrayOf(Document.COLUMN_DISPLAY_NAME),null,null,null)?.use {
+        val title = resolver.query(uri,arrayOf(Document.COLUMN_DISPLAY_NAME),null,null,null,signal)?.use {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: "本机目录"
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE)
         val queue = ArrayDeque<Pair<String,String>>()
         queue.add(root to "$key/$title")
         val visited = mutableSetOf<String>()
-        val entries = mutableListOf<Entry>()
+        library.scan(key,signal,progress) { emit ->
+            walk(tree,columns,queue,visited,signal,progress,emit)
+        }
+    }
+
+    private fun walk(tree: Uri, columns: Array<String>, queue: ArrayDeque<Pair<String,String>>,
+                     visited: MutableSet<String>, signal: CancellationSignal, progress: (String)->Unit, emit: (Entry)->Unit) {
         while (queue.isNotEmpty()) {
+            signal.throwIfCanceled()
             val (id,parent) = queue.removeFirst()
             if (!visited.add(id)) continue
+            if (visited.size==1 || visited.size%32==0) progress("扫描第 ${visited.size} 个目录 · ${parent.substringAfterLast('/')}")
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
-            checkNotNull(resolver.query(children,columns,null,null,null)).use { rows ->
+            checkNotNull(resolver.query(children,columns,null,null,null,signal)).use { rows ->
                 while (rows.moveToNext()) {
+                    signal.throwIfCanceled()
                     check(!Thread.currentThread().isInterrupted)
                     val child = rows.getString(0)
                     val name = rows.getString(1) ?: continue
                     if (name.startsWith('.') || !valid(name) || '/' in name) continue
                     val path = "$parent/$name"
                     if (rows.getString(2)==Document.MIME_TYPE_DIR) queue.add(child to path)
-                    else entries.add(Entry(path,DocumentsContract.buildDocumentUriUsingTree(tree,child).toString()))
+                    else emit(Entry(path,DocumentsContract.buildDocumentUriUsingTree(tree,child).toString()))
                 }
                 check(!rows.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "目录尚在加载，请稍后刷新" }
             }
         }
-        library.index(entries.asSequence(),false,key)
     }
 
     fun preview(entry: Entry): Preview {
