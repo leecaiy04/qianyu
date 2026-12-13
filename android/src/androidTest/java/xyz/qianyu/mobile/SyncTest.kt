@@ -22,14 +22,15 @@ class SyncTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val file=File.createTempFile("pages",".pdf",context.cacheDir)
         try {
-            android.graphics.pdf.PdfDocument().use { document ->
+            val document=android.graphics.pdf.PdfDocument()
+            try {
                 listOf(android.graphics.Color.RED,android.graphics.Color.BLUE).forEachIndexed { index,color ->
                     val page=document.startPage(android.graphics.pdf.PdfDocument.PageInfo.Builder(200,300,index+1).create())
                     page.canvas.drawColor(color)
                     document.finishPage(page)
                 }
                 file.outputStream().use { document.writeTo(it) }
-            }
+            } finally { document.close() }
             val docs=Documents(context)
             val entry=Entry("test/pages.pdf",Uri.fromFile(file).toString())
             val first=docs.preview(entry)
