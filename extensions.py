@@ -1,10 +1,55 @@
 import json
 import os
+import re
+import sqlite3
+from collections import Counter
+from contextlib import closing
 from pathlib import Path
 import sys
 import uuid
 
 from library import Library
+
+
+def rank_tags(database, row, tags, stop, body=None):
+    path = Path(row['path'])
+    folder = path.parent.as_posix()
+    history = Counter()
+    with closing(sqlite3.connect(str(database))) as db:
+        if body is None:
+            cached = db.execute('SELECT substr(body,1,8192) FROM documents WHERE file=?', (row['id'],)).fetchone()
+            body = cached[0] if cached else ''
+        prefix = '' if folder == '.' else folder + '/'
+        db.set_progress_handler(lambda: int(stop()), 1000)
+        for key, in db.execute('''SELECT links.tag FROM files JOIN links ON files.id=links.file
+                WHERE files.path>=? AND files.path<? AND files.missing=0 AND files.id!=?
+                AND instr(substr(files.path,length(?)+1),'/')=0 LIMIT 1200''',
+                (prefix, prefix[:-1]+'0' if prefix else chr(0x10ffff), row['id'], prefix)):
+            if stop():
+                return []
+            history[key] += 1
+    fields = [(path.stem.casefold(),10,'文件名'), (folder.casefold(),6,'目录'),
+              (row['note'].casefold(),7,'备注'), (body.casefold(),4,'正文')]
+    ranked = []
+    for key, tag in tags.items():
+        if stop():
+            return []
+        if key in row['tags']:
+            continue
+        words = [tag['name'].casefold()] + [word.casefold() for word in
+                re.split(r'[,，、;；\n]+',tag['aliases']) if word.strip()]
+        words = [word.strip() for word in words if word.strip()]
+        score, reasons = 0, []
+        for source, weight, reason in fields:
+            match = next((word for word in words if word in source), None)
+            if match:
+                score += weight
+                reasons.append(reason + '：' + match)
+        if history[key] >= 2:
+            score += min(5, history[key])
+            reasons.append('同目录 %d 个文件使用' % history[key])
+        ranked.append((key,score,'；'.join(reasons)))
+    return sorted(ranked,key=lambda item: -item[1])
 
 
 def publish(root, directory, device, stop):

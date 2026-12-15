@@ -19,6 +19,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Verify local tag suggestions
+        run: python3 -m unittest test_recommend
       - name: Build and verify packages
         run: |
           version=$(awk '/^Version:/ {print $2}' packaging/control)
