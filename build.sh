@@ -11,7 +11,7 @@ install -Dm644 packaging/control "$pkg/DEBIAN/control"
 install -Dm755 packaging/qianyu "$pkg/usr/bin/qianyu"
 install -Dm644 packaging/qianyu.desktop "$pkg/usr/share/applications/qianyu.desktop"
 install -Dm644 qianyu.svg "$pkg/usr/share/icons/hicolor/scalable/apps/qianyu.svg"
-set -- main.py library.py widgets.py jobs.py documents.py extensions.py cloud.py nextcloud.py sync_ui.py qianyu.svg
+set -- main.py library.py widgets.py jobs.py documents.py extensions.py ai_client.py cloud.py nextcloud.py sync_ui.py qianyu.svg
 install -Dm644 -t "$app" "$@"
 install -Dm644 -t "$app/icons" icons/*.svg icons/LICENSE
 install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md

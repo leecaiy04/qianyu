@@ -222,6 +222,7 @@ class TagTree(Ui.QTreeWidget):
                 path += (part.strip(),)
                 if path not in self.groups:
                     group = Ui.QTreeWidgetItem(parent, [part.strip()])
+                    group.setData(0,Qt.UserRole+1,'/'.join(path))
                     group.setFlags(Qt.ItemIsEnabled)
                     group.setForeground(0, Gui.QColor(MUTED))
                     group.setExpanded(bool(needle) or path not in collapsed)
@@ -234,6 +235,17 @@ class TagTree(Ui.QTreeWidget):
             item.setToolTip(0, tag['name'] + '\n' + tag['aliases'])
             item.setData(0, Qt.UserRole, key)
             item.setSelected(key in filters)
+            for section, title in tag.get('shortcuts',[]):
+                if (None,section) not in self.groups:
+                    header = Ui.QTreeWidgetItem([section])
+                    self.insertTopLevelItem(0,header)
+                    header.setFlags(Qt.ItemIsEnabled)
+                    header.setExpanded((None,section) not in collapsed)
+                    self.groups[None,section] = header
+                shortcut = Ui.QTreeWidgetItem(self.groups[None,section],[title])
+                shortcut.setData(0,Qt.UserRole,key)
+                shortcut.setIcon(0,icon('tag',COLORS[tag['color']]))
+                shortcut.setSelected(key in filters)
         self.setUpdatesEnabled(True)
         self.verticalScrollBar().setValue(scroll)
 

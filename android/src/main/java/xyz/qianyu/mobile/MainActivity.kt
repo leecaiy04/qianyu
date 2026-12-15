@@ -383,17 +383,30 @@ class MainActivity : Activity() {
         setSpan(android.text.style.ForegroundColorSpan(color),0,1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
-    private fun labelCenter() {
-        val records=catalog.values.toList()
+    private fun labelCenter(parent: String="") {
+        val prefix=if (parent.isEmpty()) "" else "$parent/"
+        val grouped=catalog.values.groupBy { record ->
+            record.group.split('/').map { it.trim() }.filter { it.isNotEmpty() }.joinToString("/")
+        }
+        val children=grouped.keys.filter { it.startsWith(prefix) && it!=parent }
+            .map { it.removePrefix(prefix).substringBefore('/') }.distinct().sorted()
+        val records=grouped[parent].orEmpty()
         val names=records.map { record ->
             android.text.SpannableStringBuilder().append(swatch(record.color)).append("  ")
                 .append(if (record.group.isBlank()) "" else "${record.group} · ").append(record.name)
         }.toTypedArray<CharSequence>()
-        val builder=AlertDialog.Builder(this).setTitle("标签中心").setNegativeButton("关闭",null)
-        if (records.isEmpty()) builder.setMessage("暂无标签")
-        else builder.setItems(names) { _,index -> selectFilter("",records[index].name) }
+        val builder=AlertDialog.Builder(this).setTitle(parent.ifEmpty { "标签中心" })
+        if (parent.isEmpty()) builder.setNegativeButton("关闭",null)
+        else builder.setNegativeButton("上一级") { _,_ -> labelCenter(parent.substringBeforeLast('/',"")) }
+        val entries=children.map { "▸  $it" }.toMutableList<CharSequence>()
+        entries.addAll(names)
+        if (entries.isEmpty()) builder.setMessage("暂无标签")
+        else builder.setItems(entries.toTypedArray()) { _,index ->
+            if (index<children.size) labelCenter(prefix+children[index])
+            else selectFilter("",records[index-children.size].name)
+        }
         if (!scanning) {
-            builder.setPositiveButton("新建") { _,_ -> editLabel(null) }
+            builder.setPositiveButton("新建") { _,_ -> editLabel(null,parent) }
             if (records.isNotEmpty()) builder.setNeutralButton("编辑") { _,_ ->
                 AlertDialog.Builder(this).setTitle("编辑标签").setItems(names) { _,index ->
                     editLabel(records[index])
@@ -403,11 +416,11 @@ class MainActivity : Activity() {
         builder.show()
     }
 
-    private fun editLabel(old: Label?) {
+    private fun editLabel(old: Label?,parent: String="") {
         val fields=form()
         val name=field(fields,"标签名称",old?.name.orEmpty())
         name.isEnabled=old==null || account=="local"
-        val group=field(fields,"分组",old?.group.orEmpty())
+        val group=field(fields,"多级分组",old?.group ?: parent).apply { hint="工作/公文/年度" }
         val colors=palette.keys.toList()
         val choices=colors.zip(listOf("蓝","绿","橙","紫","红","灰","黑")).map { (key,title) ->
             android.text.SpannableStringBuilder().append(swatch(key)).append("  ").append(title)
