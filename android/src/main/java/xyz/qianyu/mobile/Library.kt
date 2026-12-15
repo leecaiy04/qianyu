@@ -20,6 +20,13 @@ val batchName = Regex("qy1-[0-9]{15}-[a-f0-9]{32}-[a-f0-9]{64}\\.json")
 val palette=linkedMapOf("blue" to "#3266bd","green" to "#138468","orange" to "#b86314",
     "purple" to "#8251bc","red" to "#c34757","grey" to "#607483","black" to "#343e54")
 data class Label(val name: String,val group: String="",val color: String="blue",val aliases: String="")
+val Label.fullPath get() = (group.split('/').map { it.trim() }.filter { it.isNotEmpty() } + name).joinToString("/")
+
+private val inlinePattern=Regex("""(?<![\p{L}\p{N}_/#\\])#([\p{L}\p{N}_-]+(?:/[\p{L}\p{N}_-]+)*)(?![\p{L}\p{N}_/-])""")
+fun inlineTags(text: String) = inlinePattern.findAll(text).map { it.groupValues[1] }
+    .filter { path -> path.split('/').none { it.length>120 || it.all(Char::isDigit) } }
+    .distinctBy { it.lowercase() }.take(100).toList()
+
 data class Entry(val path: String, val uri: String = "", val tags: Set<String> = emptySet(),
                  val note: String = "", val star: Boolean = false, val inherited: Set<String> = emptySet()) {
     val directory get() = if (uri.isNotEmpty() && path.startsWith("inbox/")) "inbox/分享收件箱" else path.substringBeforeLast('/',"")
@@ -201,6 +208,16 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
+    fun counts(related: String?=null): Map<String,Int> {
+        val condition=if (related==null) "" else """AND s.tag<>? AND EXISTS
+            (SELECT 1 FROM state t WHERE t.path=s.path AND t.kind='link' AND t.tag=? AND t.value IS NOT NULL)"""
+        return readableDatabase.rawQuery("""SELECT s.tag,count(*) FROM state s JOIN files f ON f.path=s.path
+            WHERE s.kind='link' AND s.value IS NOT NULL $condition GROUP BY s.tag ORDER BY count(*) DESC,s.tag""",
+            related?.let { arrayOf(it,it) }).use { rows ->
+            buildMap { while (rows.moveToNext()) put(rows.getString(0),rows.getInt(1)) }
+        }
+    }
+
     fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null, directory: String=""): List<Entry> {
         val args = mutableListOf<String>()
         val where = StringBuilder("1")
@@ -217,7 +234,26 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 $match))""")
             if (label!=null) args.addAll(listOf(label,label))
         }
-        for (word in query.split(' ').filter { it.isNotBlank() }.take(12)) {
+        val definitions by lazy { catalog() }
+        for (word in query.split(Regex("\\s+")).filter { it.isNotBlank() }.take(12)) {
+            val key=word.substringBefore(':').lowercase()
+            val branch=word.substringAfter(':',"").trimStart('#').trim('/').lowercase()
+            if (key in listOf("tag","-tag") && branch.isNotEmpty()) {
+                val matches=definitions.filter {
+                    val path=it.fullPath.lowercase()
+                    path==branch || path.startsWith(branch+"/")
+                }
+                if (matches.isEmpty()) {
+                    if (key=="tag") return emptyList()
+                    continue
+                }
+                // Large branches can exceed Android SQLite's bind parameter limit.
+                val names=matches.joinToString(",") { android.database.DatabaseUtils.sqlEscapeString(it.name) }
+                where.append(if (key=="tag") " AND (" else " AND NOT (")
+                where.append("""EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL AND tag IN ($names))
+                    OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND tag IN ($names)))""")
+                continue
+            }
             where.append(""" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state
                 WHERE path=f.path AND value IS NOT NULL AND (instr(lower(tag),lower(?)) OR (kind='note' AND instr(lower(value),lower(?)))))
                 OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND instr(lower(tag),lower(?))))""")

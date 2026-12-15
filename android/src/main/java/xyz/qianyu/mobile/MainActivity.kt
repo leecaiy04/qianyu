@@ -90,12 +90,28 @@ class MainActivity : Activity() {
         header.addView(tool(R.drawable.more,"资料库设置") { settings() })
         layout.addView(header)
         val filters=row()
+        val suggestions=row()
         search=SearchView(this).apply {
             setIconifiedByDefault(false)
-            queryHint="文件、标签、备注"
+            queryHint="文件、备注、tag:标签"
             setOnQueryTextListener(object: SearchView.OnQueryTextListener {
                 override fun onQueryTextSubmit(text: String): Boolean { clearFocus(); return true }
                 override fun onQueryTextChange(text: String): Boolean {
+                    suggestions.removeAllViews()
+                    val token=text.substringAfterLast(' ')
+                    if (token.substringBefore(':').lowercase() in listOf("tag","-tag") && ':' in token) {
+                        val part=token.substringAfter(':').trimStart('#')
+                        catalog.values.asSequence().map { it.fullPath }
+                            .filter { ' ' !in it && it.contains(part,true) }.take(6).forEach { path ->
+                                suggestions.addView(Button(this@MainActivity).apply {
+                                    isAllCaps=false
+                                    this.text=path
+                                    setOnClickListener {
+                                        search.setQuery(text.substringBeforeLast(':')+":"+path+" ",false)
+                                    }
+                                })
+                            }
+                    }
                     removeCallbacks(reload); postDelayed(reload,220); return true
                 }
             })
@@ -104,6 +120,7 @@ class MainActivity : Activity() {
         star=CheckBox(this).apply { text="星标"; setOnCheckedChangeListener { _,_ -> reload.run() } }
         filters.addView(star)
         layout.addView(filters)
+        layout.addView(HorizontalScrollView(this).apply { addView(suggestions) })
         val shortcuts=row()
         for (option in listOf("全部","未贴标","有备注")) shortcuts.flex(Button(this).apply {
             text=option
@@ -383,6 +400,51 @@ class MainActivity : Activity() {
         setSpan(android.text.style.ForegroundColorSpan(color),0,1,android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
     }
 
+    private fun ranked(related: String?) {
+        val selected=account
+        worker.execute {
+            val result=runCatching { Library(applicationContext,selected).use { it.counts(related) } }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || selected!=account) return@runOnUiThread
+                val counts=result.getOrElse { message("无法读取标签统计"); return@runOnUiThread }
+                val records=catalog.values.filter { related==null || it.name in counts }
+                    .sortedByDescending { counts[it.name] ?: 0 }
+                if (records.isEmpty()) { message("暂无关联标签"); return@runOnUiThread }
+                AlertDialog.Builder(this).setTitle(if (related==null) "平铺 · 手动贴标次数" else "与 #$related 同时出现")
+                    .setItems(records.map { it.fullPath+"  ·  "+(counts[it.name] ?: 0) }.toTypedArray()) { _,i ->
+                        val record=records[i]
+                        if (related==null) selectFilter("",record.name)
+                        else {
+                            search.setQuery("tag:"+record.fullPath,false)
+                            selectFilter("",related)
+                        }
+                    }.setNegativeButton("返回") { _,_ -> labelCenter() }.show()
+            }
+        }
+    }
+
+    private fun savedQueries() {
+        val key="queries.$account"
+        val queries=prefs.getStringSet(key,emptySet()).orEmpty().sorted()
+        val current=search.query.toString().trim()
+        val box=AlertDialog.Builder(this).setTitle("保存的搜索")
+            .setItems(queries.toTypedArray()) { _,i ->
+                search.setQuery(queries[i],false)
+                selectFilter("")
+            }.setNegativeButton("关闭",null)
+        if (current.isNotEmpty()) box.setPositiveButton("保存当前搜索") { _,_ ->
+            prefs.edit().putStringSet(key,queries.toSet()+current).apply()
+            message("搜索已保存")
+        }
+        if (queries.isEmpty() && current.isEmpty()) box.setMessage("暂无保存的搜索")
+        if (queries.isNotEmpty()) box.setNeutralButton("删除…") { _,_ ->
+            AlertDialog.Builder(this).setTitle("删除搜索").setItems(queries.toTypedArray()) { _,i ->
+                prefs.edit().putStringSet(key,queries.toSet()-queries[i]).apply()
+            }.show()
+        }
+        box.show()
+    }
+
     private fun labelCenter(parent: String="") {
         val prefix=if (parent.isEmpty()) "" else "$parent/"
         val grouped=catalog.values.groupBy { record ->
@@ -398,10 +460,22 @@ class MainActivity : Activity() {
         val builder=AlertDialog.Builder(this).setTitle(parent.ifEmpty { "标签中心" })
         if (parent.isEmpty()) builder.setNegativeButton("关闭",null)
         else builder.setNegativeButton("上一级") { _,_ -> labelCenter(parent.substringBeforeLast('/',"")) }
-        val entries=children.map { "▸  $it" }.toMutableList<CharSequence>()
+        val actions=linkedMapOf<String,()->Unit>()
+        if (parent.isEmpty()) {
+            actions["平铺 · 按使用次数"]={ ranked(null) }
+            actions["保存的搜索"]={ savedQueries() }
+            label?.let { name -> actions["关联标签 · #$name"]={ ranked(name) } }
+        } else if (' ' !in parent) actions["查看整个分组"]={
+            search.setQuery("tag:$parent",false)
+            selectFilter("")
+        }
+        val entries=actions.keys.toMutableList<CharSequence>()
+        entries.addAll(children.map { "▸  $it" })
         entries.addAll(names)
         if (entries.isEmpty()) builder.setMessage("暂无标签")
-        else builder.setItems(entries.toTypedArray()) { _,index ->
+        else builder.setItems(entries.toTypedArray()) { _,position ->
+            val index=position-actions.size
+            if (index<0) { actions.values.elementAt(position)(); return@setItems }
             if (index<children.size) labelCenter(prefix+children[index])
             else selectFilter("",records[index-children.size].name)
         }
@@ -717,6 +791,22 @@ class MainActivity : Activity() {
             }
         })
         val note=field(fields,"备注",entry.note).apply { setSingleLine(false); maxLines=6 }
+        fields.addView(Button(this).apply {
+            text="从备注提取标签"
+            setOnClickListener {
+                val paths=inlineTags(note.text.toString())
+                if (paths.isEmpty()) { message("未找到 #标签"); return@setOnClickListener }
+                val checked=BooleanArray(paths.size) { true }
+                AlertDialog.Builder(this@MainActivity).setTitle("添加到手动标签")
+                    .setMultiChoiceItems(paths.toTypedArray(),checked) { _,i,on -> checked[i]=on }
+                    .setNegativeButton("取消",null).setPositiveButton("添加") { _,_ ->
+                        val names=paths.filterIndexed { i,_ -> checked[i] }.map { path ->
+                            catalog.values.find { it.fullPath.equals(path,true) }?.name ?: path
+                        }
+                        tags.setText((tags.text.lines()+names).map { it.trim() }.filter { it.isNotEmpty() }.distinct().joinToString("\n"))
+                    }.show()
+            }
+        })
         val favorite=CheckBox(this).apply { text="星标"; isChecked=entry.star }
         fields.addView(favorite)
         dialog(if (local) entry.title else entry.path,fields).setPositiveButton("保存") { _,_ ->

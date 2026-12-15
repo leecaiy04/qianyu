@@ -18,6 +18,24 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun tagBranches() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("branches.db")
+        Library(context,"branches").use { db ->
+            val a=Entry("资料/a.txt")
+            val b=Entry("b.txt")
+            db.index(sequenceOf(a,b),true)
+            db.saveLabel(null,Label("公文","工作/项目"))
+            db.setFolder("资料",setOf("工作/归档"))
+            db.edit(a,setOf("公文","待办"),"",false)
+            db.edit(b,setOf("工作室","待办"),"tag:工作",false)
+            check(db.search("tag:#工作 tag:工作/项目",false,0).single().path==a.path)
+            check(db.search("tag:待办 -tag:工作/归档",false,0).single().path==b.path)
+            check(db.search("tag:工作室 -tag:工作",false,0).single().path==b.path)
+            check(db.counts()["待办"]==2 && db.counts("公文")==mapOf("待办" to 1))
+            check(inlineTags("#工作/项目 #TODO #todo #123 a#忽略")==listOf("工作/项目","TODO"))
+        }
+    }
     @Test fun journalPreferenceUpgrade() {
         val prefs=InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("upgrade-test",0)
         val site="https://example.invalid"

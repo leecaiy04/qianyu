@@ -45,7 +45,7 @@ jobs:
           unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP"
           "$RUNNER_TEMP/gradle-9.3.1/bin/gradle" --no-daemon -p android assembleRelease assembleDebug assembleDebugAndroidTest
           mkdir -p dist/mobile
-          cp android/build/outputs/apk/release/*-unsigned.apk dist/mobile/Qianyu-1.5.0-alpha11-unsigned.apk
+          cp android/build/outputs/apk/release/*-unsigned.apk dist/mobile/Qianyu-1.5.1-alpha12-unsigned.apk
           "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify android/build/outputs/apk/debug/*.apk
           cd dist/mobile
           sha256sum *.apk > SHA256SUMS
@@ -68,7 +68,7 @@ jobs:
             adb install android/build/outputs/apk/debug/*.apk
             adb install -t android/build/outputs/apk/androidTest/debug/*.apk
             adb shell am instrument -w xyz.qianyu.mobile.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
-            grep -F 'OK (14 tests)' "$RUNNER_TEMP/results"
+            grep -F 'OK (15 tests)' "$RUNNER_TEMP/results"
             adb exec-out run-as xyz.qianyu.mobile cat files/name > dist/name
             adb exec-out run-as xyz.qianyu.mobile cat files/body > dist/body
       - name: Verify mobile batch on desktop
