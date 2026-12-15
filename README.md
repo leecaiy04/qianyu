@@ -1,4 +1,8 @@
-# 签屿 1.5.0
+# 签屿 1.5.1
+
+搜索框输入 `tag:` 或 `-tag:` 可补全标签路径，点搜索框右侧文件夹加号保存到「智能文件夹」。右键标签 → 关联标签，按共同出现的文件数查看前 30 项，选中后查看交集。右键文件 → 提取行内标签，从备注和已有正文索引前 65536 字识别 `#工作/公文/通知` 等标记，最多展示 100 个不同候选；勾选确认后才贴标，不改原文件。正文索引已转为小写。撤销贴标不删除新建的标签定义。
+
+桌面搜索支持 `tag:工作`（包含下级）、`tag:#工作/公文` 和 `-tag:归档`。多个条件同时生效，例如 `tag:工作 -tag:归档 预算`。标签条件不查正文，普通关键词仍可查正文。标签标题旁的排序按钮可切换完整路径平铺、按文件数降序、全部展开或折叠。
 
 在标签编辑器里填写分组路径，例如 `工作/公文/年度`。右键桌面端分组可以筛选该组及其所有子组，或在该组新建标签。置顶和最近使用不会改变原分组。安卓标签中心支持逐级浏览。标签名仍需在全库唯一。
 
@@ -7,7 +11,7 @@
 - New API：填网关基址（如 `https://gateway.example/v1`）、模型名称和该网关的密钥。右键文档选「New API 摘要与标签」，确认后发送前 2400 字和最多 80 个候选标签名。网关可能转发到上游。结果需人工确认才写入。模型需能按指令输出包含 summary 和 tags 的 JSON。
 - MCP：填写已有服务的 Streamable HTTP 完整端点（如 `https://tools.example/mcp`）和独立的 Bearer 密钥。在「… → 调用 MCP 工具」选择工具，根据参数说明填写 JSON 对象，核对目标和参数后执行。只显示文本或结构化结果，不自动转交给模型。仅使用可信工具，执行可能改变服务端数据。不支持 stdio 或旧版 SSE 端点。
 
-Android 1.5.0-alpha11 新库默认使用资料目录下的 `.qianyu/sync`，旧库保留原同步路径，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.5.0。
+Android 1.5.0-alpha11 新库默认使用资料目录下的 `.qianyu/sync`，旧库保留原同步路径，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.5.1。
 
 ## 1.4 使用要点
 
@@ -21,7 +25,7 @@ Android 1.5.0-alpha11 新库默认使用资料目录下的 `.qianyu/sync`，旧�
 
 ## 在 Windows 上启动
 
-从 GitHub Actions 下载 `qianyu-windows-x64-` 开头的构建产物，解压后双击 `Qianyu-1.5.0-windows-x64.exe`。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.5.0-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
+从 GitHub Actions 下载 `qianyu-windows-x64-` 开头的构建产物，解压后双击 `Qianyu-1.5.1-windows-x64.exe`。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.5.1-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
 
 索引在 `%LOCALAPPDATA%\Qianyu`，不会跟随 EXE 移动。跨系统迁移时在旧库导出 JSON，复制原文件并保持目录结构不变，在新系统打开库扫描后合并 JSON。路径使用 `/` 保存，两端文件名大小写应保持一致。两套系统不直接共享 SQLite 文件。
 
@@ -32,7 +36,7 @@ Android 1.5.0-alpha11 新库默认使用资料目录下的 `.qianyu/sync`，旧�
 在安装包所在目录中执行：
 
 ```sh
-sudo apt install ./qianyu_1.5.0_all.deb
+sudo apt install ./qianyu_1.5.1_all.deb
 qianyu
 ```
 
@@ -43,7 +47,7 @@ qianyu
 依赖齐全时可免安装运行源码：
 
 ```sh
-tar -xzf qianyu-1.5.0-source.tar.gz
+tar -xzf qianyu-1.5.1-source.tar.gz
 cd qianyu
 python3 -B main.py
 ```
@@ -52,7 +56,7 @@ python3 -B main.py
 
 ## 自动打包与备份
 
-GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.5.0`）。在成功运行的 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
+GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.5.1`）。在成功运行的 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
 
 NAS Forgejo 只备份 Git 历史，不运行打包。维护机的 `origin` 配置了 GitHub 和 Forgejo 两个推送地址，拉取仍来自 GitHub。使用 `git push origin main` 同时推送，两端独立写入，失败时请检查并重试。该配置不会随克隆复制，在 GitHub 网页或其他设备产生的提交也不会自动备份；同步到维护机后需再次推送。Actions 产物不在 NAS 备份范围内。
 

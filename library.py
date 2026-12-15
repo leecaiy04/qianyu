@@ -2,6 +2,8 @@ import csv
 import hashlib
 import json
 import os
+import re
+from collections import Counter
 from pathlib import Path
 import sqlite3
 import stat
@@ -419,10 +421,57 @@ class Library:
         return self.merge(tags.values(), files)
 
 
+def inline_tags(text):
+    seen = set()
+    for match in re.finditer(r'(?<![\w/#\\])#([\w-]+(?:/[\w-]+)*)(?![\w/-])', text):
+        path = match.group(1)
+        if path.casefold() in seen or any(part.isdecimal() or len(part)>120 for part in path.split('/')):
+            continue
+        seen.add(path.casefold())
+        yield path
+        if len(seen)>=100:
+            return
+
+
+def related_tags(rows, key, stop):
+    counts = Counter()
+    for index,row in enumerate(rows):
+        if index%256==0 and stop():
+            return []
+        if not row['missing'] and key in row['tags']:
+            counts.update(row['tags'])
+    counts.pop(key,None)
+    return counts.most_common(30)
+
+
+def split_query(query):
+    words, branches = [], []
+    for word in query.casefold().split():
+        prefix = '-tag:' if word.startswith('-tag:') else 'tag:'
+        path = word[len(prefix):].lstrip('#').strip('/')
+        if word.startswith(prefix) and path:
+            branches.append((path, prefix == '-tag:'))
+        else:
+            words.append(word)
+    return words, branches
+
+
+def tag_path(tag):
+    parts = [part.strip() for part in tag['category'].split('/') if part.strip()]
+    return '/'.join(parts + [tag['name']])
+
+
 def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0,
                  hits=None, stop=lambda:False):
     selected = selected or set()
-    words = query.casefold().split()
+    words, branches = split_query(query)
+    conditions = []
+    if branches:
+        paths = {key:tag_path(tag).casefold()+'/' for key,tag in tags.items()}
+        for path, excluded in branches:
+            matching = {key for key,value in paths.items() if value.startswith(path+'/')
+                        or tags[key]['name'].casefold()==path}
+            conditions.append((matching,excluded))
     since = (time.time() - days * 86400) * 1e9
     names = {key: (tag['name'] + ' ' + tag['aliases']).casefold() for key, tag in tags.items()}
     for number, row in enumerate(rows):
@@ -436,6 +485,8 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
         if (kind and row['kind'] != kind) or (days and row['modified'] < since):
             continue
         if selected and not (selected <= keys if match_all else selected & keys):
+            continue
+        if conditions and any(keys.isdisjoint(matching) != excluded for matching,excluded in conditions):
             continue
         remaining = hits.get(row['id'],words) if hits else words
         if remaining:

@@ -98,7 +98,7 @@ class McpClient:
 
     def discover(self, stop):
         info = self.request('initialize',dict(protocolVersion='2025-06-18',capabilities={},
-                            clientInfo=dict(name='qianyu',version='1.5.0')))
+                            clientInfo=dict(name='qianyu',version='1.5.1')))
         version = info.get('protocolVersion')
         if version not in ('2025-03-26','2025-06-18','2025-11-25'):
             raise ValueError('MCP 协议版本不支持')

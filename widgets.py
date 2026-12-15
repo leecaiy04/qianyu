@@ -7,7 +7,7 @@ from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui
 from PyQt5.QtCore import Qt
 from PyQt5.QtSvg import QSvgRenderer
 
-from library import COLORS
+from library import COLORS, tag_path
 from documents import available_path, extract
 from jobs import Channel
 
@@ -207,18 +207,20 @@ class TagTree(Ui.QTreeWidget):
         self.nodes = {}
         self.groups = {}
 
-    def fill(self, tags, counts, filters, needle):
+    def fill(self, tags, counts, filters, needle, flat=False):
         collapsed = {path for path, item in self.groups.items() if not item.isExpanded()}
         scroll = self.verticalScrollBar().value()
         self.setUpdatesEnabled(False)
         self.clear()
         self.groups, self.nodes = {}, {}
         for key, tag in tags.items():
-            if needle not in ' '.join([tag['category'],tag['name'],tag['aliases']]).casefold():
+            full = tag_path(tag)
+            if needle not in (full + ' ' + tag['aliases']).casefold():
                 continue
             parent = self.invisibleRootItem()
             path = ()
-            for part in (tag['category'] or '未分组').split('/'):
+            levels = [part.strip() for part in tag['category'].split('/') if part.strip()]
+            for part in ([] if flat else levels or ['未分组']):
                 path += (part.strip(),)
                 if path not in self.groups:
                     group = Ui.QTreeWidgetItem(parent, [part.strip()])
@@ -231,8 +233,8 @@ class TagTree(Ui.QTreeWidget):
             item = Ui.QTreeWidgetItem(parent)
             self.nodes[key] = item
             item.setIcon(0, icon('tag', COLORS[tag['color']]))
-            item.setText(0, '%s    %d' % (tag['name'],counts[key]))
-            item.setToolTip(0, tag['name'] + '\n' + tag['aliases'])
+            item.setText(0, '%s    %d' % (full if flat else tag['name'],counts[key]))
+            item.setToolTip(0, full + '\n' + tag['aliases'])
             item.setData(0, Qt.UserRole, key)
             item.setSelected(key in filters)
             for section, title in tag.get('shortcuts',[]):

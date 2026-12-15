@@ -1,4 +1,5 @@
 import os
+import re
 import json
 from ai_client import McpClient, endpoint, new_api
 import sqlite3
@@ -12,7 +13,8 @@ from pathlib import Path
 from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
 
-from library import COLORS, TYPES, Library, export_csv, filter_files, scan
+from library import COLORS, TYPES, Library, export_csv, filter_files, scan, split_query, tag_path
+from library import inline_tags, related_tags
 from jobs import Channel
 from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
@@ -225,7 +227,8 @@ class Window(Ui.QMainWindow):
         self.smart.activated.connect(self.smart_open)
         layout.addWidget(self.smart)
         self.new_tag = button('plus','新建标签',self.edit_tag)
-        layout.addLayout(line(label('标签', 13, MUTED, True), None, self.new_tag))
+        self.tag_options = button('arrow-up-down','标签视图与排序',self.tag_options_menu)
+        layout.addLayout(line(label('标签', 13, MUTED, True), None, self.tag_options, self.new_tag))
         self.find_tag = Ui.QLineEdit()
         self.find_tag.setPlaceholderText('查找标签')
         self.find_tag.setClearButtonEnabled(True)
@@ -258,6 +261,17 @@ class Window(Ui.QMainWindow):
         self.search.addAction(icon('search'), Ui.QLineEdit.LeadingPosition)
         self.search.setPlaceholderText('搜索文件、路径、标签和备注')
         self.search.setClearButtonEnabled(True)
+        self.tag_completion = Ui.QCompleter(self)
+        self.completion_paths = Core.QStringListModel(self.tag_completion)
+        self.tag_completion.setModel(self.completion_paths)
+        self.tag_completion.setWidget(self.search)
+        self.tag_completion.setCaseSensitivity(Qt.CaseInsensitive)
+        self.tag_completion.setFilterMode(Qt.MatchContains)
+        self.tag_completion.activated[str].connect(self.complete_tag)
+        self.search.textEdited.connect(self.suggest_tags)
+        self.save_search = self.search.addAction(icon('folder-plus'), Ui.QLineEdit.TrailingPosition)
+        self.save_search.setToolTip('保存搜索到智能文件夹')
+        self.save_search.triggered.connect(self.save_filter)
         self.debounce = Core.QTimer(self, singleShot=True, interval=160)
         self.debounce.timeout.connect(self.filter)
         self.search.textChanged.connect(lambda: self.debounce.start())
@@ -565,6 +579,11 @@ class Window(Ui.QMainWindow):
         self.views.setCurrentRow(self.view)
         self.views.blockSignals(False)
         self.filters.intersection_update(self.tags)
+        paths = set()
+        for tag in self.tags.values():
+            parts = tag_path(tag).split('/')
+            paths.update('/'.join(parts[:depth]) for depth in range(1,len(parts)+1))
+        self.completion_paths.setStringList(sorted(path for path in paths if not any(char.isspace() for char in path)))
         self.tag_counts = Counter(key for row in available for key in row['tags'])
         self.show_tags()
         for widget in (self.more,self.new_tag):
@@ -573,16 +592,40 @@ class Window(Ui.QMainWindow):
             widget.setEnabled(bool(self.library) and not self.worker)
         self.filter()
 
+    def tag_options_menu(self):
+        menu = Ui.QMenu(self)
+        def change(key, value):
+            self.settings.setValue(key,value)
+            self.show_tags()
+        for key,title in [('flat_tags','平铺完整路径'),('frequent_tags','按文件数降序')]:
+            action = menu.addAction(title)
+            action.setCheckable(True)
+            action.setChecked(self.settings.value(key,False,type=bool))
+            action.triggered.connect(lambda value, setting=key:change(setting,value))
+        menu.addSeparator()
+        for title,callback in [('全部展开',self.tag_list.expandAll),('全部折叠',self.tag_list.collapseAll)]:
+            menu.addAction(title,callback).setEnabled(not self.settings.value('flat_tags',False,type=bool))
+        menu.exec_(self.tag_options.mapToGlobal(self.tag_options.rect().bottomLeft()))
+        menu.deleteLater()
+
     def show_tags(self):
+        if not self.library:
+            self.tag_list.fill({}, {}, set(), '')
+            return
         tags = {key:dict(tag,shortcuts=[]) for key,tag in self.tags.items()}
-        if self.library:
+        flat = self.settings.value('flat_tags',False,type=bool)
+        frequent = self.settings.value('frequent_tags',False,type=bool)
+        if flat or frequent:
+            tags = dict(sorted(tags.items(),key=lambda pair:(
+                -self.tag_counts[pair[0]] if frequent else 0,tag_path(pair[1]).casefold())))
+        if self.library and not flat:
             for number,key in enumerate(self.library.option('pins',[]),1):
                 if key in self.tags:
                     tags[key]['shortcuts'].append(('已置顶','%d · %s' % (number,self.tags[key]['name'])))
             for key in self.library.option('recent_tags',[]):
                 if key in tags and not tags[key]['shortcuts']:
                     tags[key]['shortcuts'].append(('最近使用',tags[key]['name']))
-        self.tag_list.fill(tags,self.tag_counts,self.filters,self.find_tag.text().casefold())
+        self.tag_list.fill(tags,self.tag_counts,self.filters,self.find_tag.text().casefold(),flat)
 
     def change_view(self, number):
         self.only_ids = None
@@ -631,10 +674,11 @@ class Window(Ui.QMainWindow):
         source, tags, subset = self.rows, self.tags, self.only_ids
         if view==4:
             subset = {key:index for index,key in enumerate(self.library.option('opened',[]))}
-        database = self.library.database if self.library and self.fulltext and query else None
+        words, _ = split_query(query)
+        database = self.library.database if self.library and self.fulltext and words else None
 
         def run(stop):
-            hits = search_documents(database,query.casefold().split(),stop) if database else None
+            hits = search_documents(database,words,stop) if database else None
             rows = []
             for row in filter_files(source,tags,view,selected,match_all,query,kind,days,hits,stop):
                 if subset is None or row['id'] in subset:
@@ -850,6 +894,7 @@ class Window(Ui.QMainWindow):
                 menu.addAction('打开', lambda: self.open_file())
                 menu.addAction('打开所在目录', lambda: self.open_file(folder=True))
                 menu.addAction('推荐标签…', lambda: self.recommend(row)).setEnabled(not self.tool_job.current and not self.worker)
+                menu.addAction('提取行内标签…', lambda: self.extract_inline(row)).setEnabled(not self.tool_job.current and not self.worker)
                 if row['kind'] == '图片':
                     menu.addAction('识别图片文字…', lambda: self.ocr(row)).setEnabled(not self.tool_job.current and not self.worker)
                 if row['kind'] == '文档':
@@ -940,6 +985,7 @@ class Window(Ui.QMainWindow):
             menu.addAction('从所选文件移除', lambda: self.apply_tag(key, True))
             menu.addSeparator()
         menu.addAction('编辑标签和分组', lambda: self.edit_tag(key))
+        menu.addAction('关联标签…',lambda:self.related(key)).setEnabled(not self.tool_job.current and not self.worker)
         pins = self.library.option('pins',[])
         menu.addAction('取消置顶' if key in pins else '置顶标签',lambda:self.pin(key)).setEnabled(key in pins or len(pins)<9)
         idle = not self.worker and not self.tool_job.current
@@ -1213,6 +1259,71 @@ class Window(Ui.QMainWindow):
             self.settings.setValue('model',model.strip())
             return model.strip()
 
+    def related(self, key):
+        rows, tags = self.rows, self.tags.copy()
+        def review(results):
+            if self.rows is not rows or self.tags!=tags:
+                return
+            if not results:
+                self.statusBar().showMessage('没有与此标签共同出现的标签',4000)
+                return
+            names = ['%s    %d 个文件' % (tag_path(tags[other]),count) for other,count in results]
+            choice,accepted = Ui.QInputDialog.getItem(self,'关联标签',tag_path(tags[key]),names,0,False)
+            if accepted and self.rows is rows and self.tags==tags:
+                self.apply_filter(dict(view=0,tags=[key,results[names.index(choice)][0]],query='',
+                                       options=[0,0,0,0],fulltext=False))
+        self.run_tool('统计关联标签',lambda stop:related_tags(rows,key,stop),review)
+
+    def extract_inline(self, row):
+        self.save_note()
+        library, rows, tags = self.library,self.rows,self.tags.copy()
+        cached = library.db.execute('SELECT substr(body,1,65536) FROM documents WHERE file=?',(row['id'],)).fetchone()
+        paths = list(inline_tags(row['note']+'\n'+(cached[0] if cached else '')))
+        known = {tag['name'].casefold():key for key,tag in tags.items()}
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('提取行内标签 · '+row['name'])
+        layout = Ui.QVBoxLayout(dialog)
+        listing = Ui.QListWidget()
+        layout.addWidget(listing)
+        choices = []
+        for path in paths:
+            group,_,name = path.rpartition('/')
+            key = known.get(name.casefold())
+            conflict = key is not None and group and tag_path(tags[key]).casefold()!=path.casefold()
+            if key in row['tags'] and not conflict:
+                continue
+            title = '同名冲突' if conflict else ('新建' if key is None else '已有')
+            item = Ui.QListWidgetItem('%s    #%s' % (title,path),listing)
+            if conflict:
+                item.setFlags(Qt.NoItemFlags)
+            else:
+                item.setCheckState(Qt.Unchecked)
+                choices.append((item,key,name,group))
+        if not listing.count():
+            dialog.deleteLater()
+            self.statusBar().showMessage('备注和已索引正文中没有可新增的行内标签',5000)
+            return
+        buttons = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Ok | Ui.QDialogButtonBox.Cancel)
+        buttons.button(Ui.QDialogButtonBox.Ok).setText('添加选中标签')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(460,320)
+        while dialog.exec_():
+            if self.library is not library or self.rows is not rows or self.tags!=tags:
+                break
+            selected = [(key,name,group) for item,key,name,group in choices if item.checkState()==Qt.Checked]
+            if len({name.casefold() for _,name,_ in selected})!=len(selected):
+                Ui.QMessageBox.warning(dialog,'同名冲突','同名标签只能选择一个分组。')
+                continue
+            if selected:
+                added = [key if key is not None else library.save_tag(name,group) for key,name,group in selected]
+                self.tags = library.tags()
+                self.update_files([row],added)
+                self.rebuild()
+            break
+        dialog.deleteLater()
+
     def recommend(self, row):
         self.save_note()
         library, tags, rows = self.library, self.tags.copy(), self.rows
@@ -1418,7 +1529,34 @@ class Window(Ui.QMainWindow):
         self.library.configure('share',folder)
         self.run_tool('发布快照',lambda stop:publish(root,folder,device,stop))
 
+    def tag_token(self):
+        position = self.search.cursorPosition()
+        before = self.search.text().encode('utf-16-le')[:position*2].decode('utf-16-le')
+        return re.search(r'(?<!\S)-?tag:#?(\S*)$',before,re.I)
+
+    def suggest_tags(self):
+        match = self.tag_token()
+        if not match:
+            self.tag_completion.popup().hide()
+            return
+        self.tag_completion.setCompletionPrefix(match.group(1))
+        self.tag_completion.complete()
+
+    def complete_tag(self, path):
+        match = self.tag_token()
+        if match:
+            text = self.search.text()
+            end = re.search(r'\s|$',text[match.end():]).start()+match.end()
+            start = len(text[:match.start(1)].encode('utf-16-le'))//2
+            length = len(text[match.start(1):end].encode('utf-16-le'))//2
+            self.search.setSelection(start,length)
+            self.search.insert(path)
+            self.tag_completion.popup().hide()
+
     def save_filter(self):
+        if not self.library or self.only_ids is not None or self.view==4:
+            self.statusBar().showMessage('请先选择可保存的资料库视图',3000)
+            return
         name, accepted = Ui.QInputDialog.getText(self, '保存当前筛选', '筛选名称')
         name = name.strip()
         if not accepted or not name:

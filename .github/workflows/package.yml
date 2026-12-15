@@ -20,7 +20,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify local tag suggestions
-        run: python3 -m unittest test_recommend test_ai_client
+        run: python3 -m unittest test_recommend test_ai_client test_tag_search
       - name: Build and verify packages
         run: |
           version=$(awk '/^Version:/ {print $2}' packaging/control)
