@@ -445,6 +445,43 @@ class MainActivity : Activity() {
         box.show()
     }
 
+    private fun moveTags() {
+        val records=catalog.values.toList()
+        val selected=BooleanArray(records.size)
+        AlertDialog.Builder(this).setTitle("批量移动标签").setMultiChoiceItems(records.map { it.fullPath }.toTypedArray(),selected) { _,i,on -> selected[i]=on }
+            .setNegativeButton("取消",null).setPositiveButton("下一步") { _,_ ->
+                val chosen=records.filterIndexed { i,_ -> selected[i] }
+                if (chosen.size !in 1..100) { message("请选择 1 到 100 个标签"); return@setPositiveButton }
+                val fields=form()
+                val path=field(fields,"目标分组（留空移至根层）")
+                dialog("移动 ${chosen.size} 个标签",fields).setPositiveButton("移动") { _,_ ->
+                    val group=path.text.toString().trim()
+                    refresh { it.moveLabels(chosen,group) }
+                }.show()
+            }.show()
+    }
+
+    private fun conflictHistory() {
+        val target=account
+        worker.execute {
+            val result=runCatching { Library(applicationContext,target).use { it.conflicts() } }
+            runOnUiThread {
+                if (isDestroyed || target!=account) return@runOnUiThread
+                val rows=result.getOrElse { message("读取失败"); return@runOnUiThread }
+                if (rows.isEmpty()) { message("没有备注冲突"); return@runOnUiThread }
+                AlertDialog.Builder(this).setTitle("备注冲突 · 被覆盖的版本")
+                    .setItems(rows.map { it.first }.toTypedArray()) { _,i ->
+                        val view=TextView(this).apply { text=rows[i].second.ifEmpty { "（已清空）" }; setTextIsSelectable(true) }
+                        dialog(rows[i].first,view).show()
+                    }.setNeutralButton("清空记录") { _,_ ->
+                        AlertDialog.Builder(this).setMessage("永久清除本机冲突副本？").setPositiveButton("清除") { _,_ ->
+                            refresh { it.clearConflicts() }
+                        }.setNegativeButton("取消",null).show()
+                    }.setNegativeButton("关闭",null).show()
+            }
+        }
+    }
+
     private fun labelCenter(parent: String="") {
         val prefix=if (parent.isEmpty()) "" else "$parent/"
         val grouped=catalog.values.groupBy { record ->
@@ -464,6 +501,8 @@ class MainActivity : Activity() {
         if (parent.isEmpty()) {
             actions["平铺 · 按使用次数"]={ ranked(null) }
             actions["保存的搜索"]={ savedQueries() }
+            if (!scanning && catalog.isNotEmpty()) actions["批量移动标签"]={ moveTags() }
+            if (account!="local") actions["备注冲突记录"]={ conflictHistory() }
             label?.let { name -> actions["关联标签 · #$name"]={ ranked(name) } }
         } else if (' ' !in parent) actions["查看整个分组"]={
             search.setQuery("tag:$parent",false)
@@ -495,6 +534,7 @@ class MainActivity : Activity() {
         val name=field(fields,"标签名称",old?.name.orEmpty())
         name.isEnabled=old==null || account=="local"
         val group=field(fields,"多级分组",old?.group ?: parent).apply { hint="工作/公文/年度" }
+        val aliases=field(fields,"别名（逗号分隔）",old?.aliases.orEmpty())
         val colors=palette.keys.toList()
         val choices=colors.zip(listOf("蓝","绿","橙","紫","红","灰","黑")).map { (key,title) ->
             android.text.SpannableStringBuilder().append(swatch(key)).append("  ").append(title)
@@ -513,7 +553,7 @@ class MainActivity : Activity() {
             if (title.length !in 1..120) { name.error="请输入 1 到 120 个字符"; return@setOnClickListener }
             if (title!=old?.name && title in catalog) { name.error="该标签已存在"; return@setOnClickListener }
             if (busy || scanning) return@setOnClickListener message("请稍后重试")
-            val updated=Label(title,group.text.toString().trim(),colors[color.selectedItemPosition],old?.aliases.orEmpty())
+            val updated=Label(title,group.text.toString().trim(),colors[color.selectedItemPosition],aliases.text.toString().trim())
             box.dismiss()
             if (old!=null && label==old.name) label=title
             refresh { it.saveLabel(old,updated) }

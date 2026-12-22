@@ -18,6 +18,22 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun conflictAndGroups() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("groups.db")
+        Library(context,"groups").use { db ->
+            val a=Entry("a.txt")
+            db.index(sequenceOf(a),true)
+            db.edit(a,setOf("公文","待办"),"初稿",false)
+            db.moveLabels(db.catalog().map { it.copy(aliases="材料") },"工作")
+            check(db.search("tag:材料 tag:工作",false,0).single().tags.size==2)
+            val body="""[[["note","a.txt"],"改稿",""]]""".toByteArray()
+            db.applyBatch("qy1-000000000000005-"+"a".repeat(32)+"-"+body.digest()+".json",body)
+            check(db.conflicts().single().second=="初稿")
+            db.clearConflicts()
+            check(db.search("",false,0).single().note=="改稿")
+        }
+    }
     @Test fun suggestions() {
         check(candidates("通知.doc","",listOf(Label("公文",aliases="通知"))).single().second==2)
         val mock=OkHttpClient.Builder().addInterceptor {

@@ -34,18 +34,19 @@ data class Entry(val path: String, val uri: String = "", val tags: Set<String> =
     val folder get() = if (uri.isEmpty()) directory else directory.substringAfter('/',"")
 }
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 3) {
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
-        onUpgrade(db,1,3)
+        onUpgrade(db,1,4)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
         if (old<3) db.execSQL("CREATE TABLE revisions(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
+        if (old<4) db.execSQL("CREATE TABLE conflicts(id INTEGER PRIMARY KEY,path TEXT,note TEXT)")
     }
 
     fun setFolder(directory: String, tags: Set<String>) = transaction { db ->
@@ -187,6 +188,20 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         commitChanges(JSONArray().put(JSONArray().put(JSONArray().put("tag").put(name)).put(value).put(stamp(name,"tag",""))))
     }
 
+    fun conflicts()=readableDatabase.rawQuery("SELECT path,note FROM conflicts ORDER BY id DESC",null).use { rows ->
+        buildList { while (rows.moveToNext()) add(rows.getString(0) to rows.getString(1).orEmpty()) }
+    }
+    fun clearConflicts() { writableDatabase.delete("conflicts",null,null) }
+    fun moveLabels(records: List<Label>,group: String)=transaction {
+        require(records.size in 1..100 && group.length<=120) { "每次移动 1 至 100 个标签，分组最多 120 字" }
+        val changes=JSONArray()
+        for (label in records) {
+            val value=JSONArray().put(group).put(label.color).put(label.aliases)
+            changes.put(JSONArray().put(JSONArray().put("tag").put(label.name)).put(value).put(stamp(label.name,"tag","")))
+        }
+        commitChanges(changes)
+    }
+
     fun directories(parent: String): List<String> {
         if (account=="local" && parent.isEmpty()) {
             val sql="""SELECT DISTINCT substr(path,1,instr(path,'/')) ||
@@ -244,7 +259,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 val matches=definitions.filter {
                     val path=it.fullPath.lowercase()
                     path==branch || path.startsWith(branch+"/") ||
-                        it.aliases.split(',', ';').any { alias ->
+                        it.aliases.split(',', ';','，','；','\n').any { alias ->
                             val value=alias.trim().lowercase()
                             value==branch || value.startsWith(branch+"/")
                         }
@@ -349,8 +364,16 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 val path = key.getString(1)
                 val tag = if (kind=="link") key.getString(2) else ""
                 require(kind in listOf("tag","star","link","note") && (kind=="tag" || valid(path)))
-                if (name <= stamp(path,kind,tag)) continue
+                val previous=stamp(path,kind,tag)
                 val value = if (change.isNull(1)) null else change.getString(1)
+                if (kind=="note" && previous.isNotEmpty() && previous!=change.optString(2) && !change.optString(2).startsWith("move:")) {
+                    val old=scalar("SELECT value FROM state WHERE path=? AND kind='note' AND tag=''",path)
+                    if (old!=value) {
+                        db.execSQL("INSERT INTO conflicts(path,note) VALUES(?,?)",arrayOf(path,if (previous<name) old else value))
+                        db.execSQL("DELETE FROM conflicts WHERE id NOT IN (SELECT id FROM conflicts ORDER BY id DESC LIMIT 30)")
+                    }
+                }
+                if (name <= previous) continue
                 db.execSQL("INSERT OR REPLACE INTO state VALUES(?,?,?,?,?)",arrayOf(path,kind,tag,value,name))
             }
             db.execSQL("INSERT INTO log VALUES(?,?)",arrayOf(name,if (outgoing) body else null))
