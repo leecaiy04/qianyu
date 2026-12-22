@@ -11,7 +11,7 @@
 - New API：填网关基址（如 `https://gateway.example/v1`）、模型名称和该网关的密钥。右键文档选「New API 摘要与标签」，确认后发送前 2400 字和最多 80 个候选标签名。网关可能转发到上游。结果需人工确认才写入。模型需能按指令输出包含 summary 和 tags 的 JSON。
 - MCP：填写已有服务的 Streamable HTTP 完整端点（如 `https://tools.example/mcp`）和独立的 Bearer 密钥。在「… → 调用 MCP 工具」选择工具，根据参数说明填写 JSON 对象，核对目标和参数后执行。只显示文本或结构化结果，不自动转交给模型。仅使用可信工具，执行可能改变服务端数据。不支持 stdio 或旧版 SSE 端点。
 
-Android 1.5.1-alpha12 支持多级标签检索。新库默认使用资料目录下的 `.qianyu/sync`，旧库保留原同步路径，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.5.1。
+Android 1.6.0-alpha13 支持多级标签检索和可选的 WorkManager 后台增量扫描。新库默认使用资料目录下的 `.qianyu/sync`，旧库保留原同步路径，详见 [手机测试版说明](android/README.md)。桌面稳定版仍为 1.5.1。
 
 ## 1.4 使用要点
 

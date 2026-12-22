@@ -241,7 +241,11 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
             if (key in listOf("tag","-tag") && branch.isNotEmpty()) {
                 val matches=definitions.filter {
                     val path=it.fullPath.lowercase()
-                    path==branch || path.startsWith(branch+"/")
+                    path==branch || path.startsWith(branch+"/") ||
+                        it.aliases.split(',', ';').any { alias ->
+                            val value=alias.trim().lowercase()
+                            value==branch || value.startsWith(branch+"/")
+                        }
                 }
                 if (matches.isEmpty()) {
                     if (key=="tag") return emptyList()

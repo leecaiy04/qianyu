@@ -9,14 +9,15 @@ android {
         applicationId 'xyz.qianyu.mobile'
         minSdk 26
         targetSdk 36
-        versionCode 10511
-        versionName '1.5.1-alpha12'
+        versionCode 10600
+        versionName '1.6.0-alpha13'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 }
 
 dependencies {
     implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.work:work-runtime:2.10.1'
     implementation 'com.squareup.okhttp3:okhttp:4.12.0'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

@@ -523,7 +523,7 @@ class MainActivity : Activity() {
     private fun settings() {
         if (scanning) return message("后台扫描中，可切换到其他应用")
         val saved=prefs.getString("cloud",null)
-        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签")
+        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描设置")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
             if (index==1) connect() else if (index==2) {
@@ -533,6 +533,15 @@ class MainActivity : Activity() {
                         folderTags(paths[position])
                     }.show()
                 }
+            } else if (index==3) {
+                val enabled=prefs.getBoolean("backgroundScan",false)
+                AlertDialog.Builder(this).setTitle("后台扫描")
+                    .setMessage("启用后，签屿每 6 小时在设备空闲且电量充足时检查已授权的本机目录。Nextcloud 仍需在应用内输入应用密码后手动同步。")
+                    .setMultiChoiceItems(arrayOf("启用定时扫描"),booleanArrayOf(enabled)) { _,_,checked ->
+                        prefs.edit().putBoolean("backgroundScan",checked).apply()
+                        BackgroundScanWorker.setEnabled(this,checked)
+                        message(if (checked) "已启用后台扫描" else "已关闭后台扫描")
+                    }.setPositiveButton("完成",null).show()
             } else {
                 cloud=null
                 account=if (index==0) "local" else saved!!
