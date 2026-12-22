@@ -520,10 +520,63 @@ class MainActivity : Activity() {
         }
     }
 
+    private var apiKey=""
+    private fun apiSettings() {
+        val form=form()
+        val base=field(form,"New API 基址（HTTPS，含 /v1）",prefs.getString("apiBase","").orEmpty())
+        val model=field(form,"模型名称",prefs.getString("apiModel","").orEmpty())
+        val secret=field(form,"密钥（仅本次会话）").apply {
+            inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            isSaveEnabled=false
+        }
+        dialog("模型设置",form).setPositiveButton("保存") { _,_ ->
+            val url=base.text.toString().trim()
+            if (url.isNotEmpty() && (!url.startsWith("https://") || url.any { it in "@?#" })) {
+                message("请使用不含凭据和参数的 HTTPS 地址")
+            } else {
+                apiKey=secret.text.toString().trim()
+                prefs.edit().putString("apiBase",url).putString("apiModel",model.text.toString().trim()).apply()
+            }
+        }.show()
+    }
+
+    private fun recommend(entry: Entry,tags: EditText,note: String,remote: Boolean) {
+        val key=apiKey
+        if (remote && key.isBlank()) return apiSettings()
+        val base=prefs.getString("apiBase","").orEmpty()
+        val model=prefs.getString("apiModel","").orEmpty()
+        val skip=tags.text.lines().map { it.trim() }.toSet()+entry.inherited
+        val labels=catalog.values
+        fun request() {
+            val progress=AlertDialog.Builder(this).setMessage("正在推荐…").setNegativeButton("关闭",null).show()
+            worker.execute {
+                val result=runCatching {
+                    val ranked=candidates(entry.title,note.take(1200),labels.filter { it.name !in skip })
+                    if (remote) suggestRemote(base,model,key,entry.title,note,ranked.take(80).map { it.first })
+                    else ranked.filter { it.second>0 }.take(8).map { it.first }
+                }
+                runOnUiThread {
+                    if (isDestroyed || !progress.isShowing || !tags.isAttachedToWindow) return@runOnUiThread
+                    progress.dismiss()
+                    val names=result.getOrElse { message("推荐失败，请检查模型设置和网络"); return@runOnUiThread }
+                    if (names.isEmpty()) { message("没有匹配的已有标签"); return@runOnUiThread }
+                    val chosen=BooleanArray(names.size)
+                    AlertDialog.Builder(this).setTitle("推荐标签").setMultiChoiceItems(names.toTypedArray(),chosen) { _,i,on -> chosen[i]=on }
+                        .setPositiveButton("添加") { _,_ ->
+                            tags.setText((tags.text.lines()+names.filterIndexed { i,_ -> chosen[i] }).filter { it.isNotBlank() }.distinct().joinToString("\n"))
+                        }.setNegativeButton("取消",null).show()
+                }
+            }
+        }
+        if (!remote) request() else AlertDialog.Builder(this).setTitle("发送至 $base？")
+            .setMessage("模型 $model 将收到文件名、备注前 1200 字和最多 80 个候选标签名。")
+            .setPositiveButton("发送") { _,_ -> request() }.setNegativeButton("取消",null).show()
+    }
+
     private fun settings() {
         if (scanning) return message("后台扫描中，可切换到其他应用")
         val saved=prefs.getString("cloud",null)
-        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描设置")
+        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态","New API 设置")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
             if (index==1) connect() else if (index==2) {
@@ -535,13 +588,16 @@ class MainActivity : Activity() {
                 }
             } else if (index==3) {
                 val enabled=prefs.getBoolean("backgroundScan",false)
-                AlertDialog.Builder(this).setTitle("后台扫描")
-                    .setMessage("启用后，签屿每 6 小时在设备空闲且电量充足时检查已授权的本机目录。Nextcloud 仍需在应用内输入应用密码后手动同步。")
-                    .setMultiChoiceItems(arrayOf("启用定时扫描"),booleanArrayOf(enabled)) { _,_,checked ->
+                val last=prefs.getLong("success.$account",0)
+                val time=if (last==0L) "暂无" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last))
+                AlertDialog.Builder(this).setTitle("当前库上次成功 · $time\n本机定时扫描 · "+prefs.getString("lastScan","暂无"))
+                    .setMultiChoiceItems(arrayOf("每 6 小时检查本机目录（充电且空闲时）"),booleanArrayOf(enabled)) { _,_,checked ->
                         prefs.edit().putBoolean("backgroundScan",checked).apply()
                         BackgroundScanWorker.setEnabled(this,checked)
                         message(if (checked) "已启用后台扫描" else "已关闭后台扫描")
                     }.setPositiveButton("完成",null).show()
+            } else if (index==4) {
+                apiSettings()
             } else {
                 cloud=null
                 account=if (index==0) "local" else saved!!
@@ -800,6 +856,12 @@ class MainActivity : Activity() {
             }
         })
         val note=field(fields,"备注",entry.note).apply { setSingleLine(false); maxLines=6 }
+        val recommenders=row()
+        for (remote in listOf(false,true)) recommenders.flex(Button(this).apply {
+            text=if (remote) "AI 推荐" else "本机推荐"
+            setOnClickListener { recommend(entry,tags,note.text.toString(),remote) }
+        })
+        fields.addView(recommenders)
         fields.addView(Button(this).apply {
             text="从备注提取标签"
             setOnClickListener {

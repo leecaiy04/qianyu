@@ -18,6 +18,16 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun suggestions() {
+        check(candidates("通知.doc","",listOf(Label("公文",aliases="通知"))).single().second==2)
+        val mock=OkHttpClient.Builder().addInterceptor {
+            val content=org.json.JSONObject().put("content","{\"tags\":[\"公文\",\"未知\"]}")
+            val answer=org.json.JSONObject().put("choices",org.json.JSONArray().put(org.json.JSONObject().put("message",content)))
+            Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body(answer.toString().toResponseBody()).build()
+        }
+        check(suggestRemote("https://example.invalid/v1","test","test","通知","",listOf("公文"),mock)==listOf("公文"))
+    }
     @Test fun tagBranches() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("branches.db")

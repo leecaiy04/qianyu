@@ -125,9 +125,11 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
             progress("更新索引 · $count 个文件")
             transaction {
                 signal.throwIfCanceled()
-                if (subtree==null) db.execSQL("DELETE FROM files")
-                else db.execSQL("DELETE FROM files WHERE path>=? AND path<?",arrayOf("$subtree/","$subtree"+"0"))
-                db.execSQL("INSERT OR REPLACE INTO files SELECT path,uri FROM scanned")
+                val obsolete="NOT EXISTS(SELECT 1 FROM scanned s WHERE s.path=files.path)"
+                if (subtree==null) db.execSQL("DELETE FROM files WHERE $obsolete")
+                else db.execSQL("DELETE FROM files WHERE path>=? AND path<? AND $obsolete",arrayOf("$subtree/","${subtree}0"))
+                db.execSQL("""INSERT OR REPLACE INTO files SELECT s.path,s.uri FROM scanned s
+                    LEFT JOIN files f ON f.path=s.path WHERE f.uri IS NOT s.uri""")
                 db.execSQL("DELETE FROM revisions")
                 db.execSQL("INSERT INTO revisions SELECT * FROM updated")
                 signal.throwIfCanceled()

@@ -17,6 +17,14 @@ class ScanTask(val cloud: Cloud?=null, val tree: Uri?=null, val create: Boolean=
     var error: String?=null
 
     fun run(context: Context, report: (String)->Unit) {
+        check(scanLock.tryLock()) { "已有扫描任务" }
+        try {
+            perform(context,report)
+            context.getSharedPreferences("qianyu",0).edit().putLong("success.$account",System.currentTimeMillis()).apply()
+        } finally { scanLock.unlock() }
+    }
+
+    private fun perform(context: Context, report: (String)->Unit) {
         val prefs=context.getSharedPreferences("qianyu",Context.MODE_PRIVATE)
         Library(context,account).use { library ->
             if (cloud!=null) {
@@ -41,7 +49,7 @@ class ScanService: Service() {
     companion object {
         private const val CHANNEL="scan"
         private const val ID=15
-        var current: ScanTask?=null
+        @Volatile var current: ScanTask?=null
             private set
         var observer: ((ScanTask)->Unit)?=null
 
