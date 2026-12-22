@@ -1639,6 +1639,8 @@ class Window(Ui.QMainWindow):
             Core.QUrl.fromLocalFile(str(self.library.database.parent))))
         menu.addAction('备份全库标签和备注…', lambda: self.output(False)).setEnabled(idle)
         menu.addAction('合并 JSON 备份…', self.restore).setEnabled(idle)
+        menu.addAction('加密备份…',lambda:self.protected_backup(False)).setEnabled(idle)
+        menu.addAction('合并加密备份…',lambda:self.protected_backup(True)).setEnabled(idle)
         history = menu.addMenu('本机恢复点')
         history.addAction('立即备份',self.backup_local).setEnabled(idle)
         for path in recovery_files(self.library):
@@ -1654,6 +1656,39 @@ class Window(Ui.QMainWindow):
             system.addAction('移除签屿入口',lambda:windows_menu(False))
         menu.exec_(self.more.mapToGlobal(Core.QPoint(0,self.more.height())))
         menu.deleteLater()
+
+    def protected_backup(self, restore):
+        title = '合并加密备份' if restore else '加密备份'
+        choose = Ui.QFileDialog.getOpenFileName if restore else Ui.QFileDialog.getSaveFileName
+        filename = choose(self,title,'' if restore else '签屿.qyb','*.qyb')[0]
+        if not filename:
+            return
+        password,ok = Ui.QInputDialog.getText(self,title,'备份密码',Ui.QLineEdit.Password)
+        if not ok or not password:
+            return
+        if restore:
+            if self.confirm('合并标签、星标和备注？修改将随下次同步发送。'):
+                self.metadata(title,lambda lib:lib.restore(filename,password))
+            return
+        if len(password)<10:
+            Ui.QMessageBox.warning(self,title,'密码至少需要 10 个字符')
+            return
+        repeat,ok = Ui.QInputDialog.getText(self,title,'确认密码（遗失无法找回）',Ui.QLineEdit.Password)
+        if not ok:
+            return
+        if password!=repeat:
+            Ui.QMessageBox.warning(self,title,'两次密码不一致')
+            return
+        self.save_note()
+        root = self.library.root
+        def write(stop):
+            library = Library(root)
+            try:
+                library.backup(filename if filename.lower().endswith('.qyb') else filename+'.qyb',password)
+                return '加密备份已保存'
+            finally:
+                library.db.close()
+        self.run_tool(title,write)
 
     def output(self, as_csv):
         self.save_note()

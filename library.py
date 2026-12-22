@@ -335,18 +335,42 @@ class Library:
         with self.db:
             self.db.execute('UPDATE files SET note=? WHERE id=?', (text, item))
 
-    def backup(self, filename):
+    def backup(self, filename, password=None):
         tags = self.tags()
         files = [{'path': row['path'], 'starred': row['starred'], 'note': row['note'],
                   'tags': [tags[key]['name'] for key in sorted(row['tags'])]} for row in self.files()
                  if row['tags'] or row['note'] or row['starred']]
-        with open(filename, 'x', encoding='utf8') as output:
-            json.dump({'format': 'qianyu-1', 'tags': list(tags.values()), 'files': files},
-                      output, ensure_ascii=False, indent=2)
+        data = {'format':'qianyu-1','tags':list(tags.values()),'files':files}
+        if password is not None:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            import hashlib
+            salt, nonce = os.urandom(16), os.urandom(12)
+            header = b'QYB1' + salt + nonce
+            key = hashlib.pbkdf2_hmac('sha256',password.encode(),salt,600000)
+            blob = AESGCM(key).encrypt(nonce,json.dumps(data,ensure_ascii=False).encode(),header)
+            with open(filename,'xb') as output:
+                output.write(header + blob)
+        else:
+            with open(filename, 'x', encoding='utf8') as output:
+                json.dump(data,output,ensure_ascii=False,indent=2)
 
-    def restore(self, filename):
-        with open(filename, encoding='utf8') as source:
-            data = json.load(source)
+    def restore(self, filename, password=None):
+        if password is not None:
+            from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+            from cryptography.exceptions import InvalidTag
+            import hashlib
+            with open(filename,'rb') as source:
+                header = source.read(32)
+                if len(header)!=32 or header[:4]!=b'QYB1':
+                    raise ValueError('无效的加密备份')
+                key = hashlib.pbkdf2_hmac('sha256',password.encode(),header[4:20],600000)
+                try:
+                    data = json.loads(AESGCM(key).decrypt(header[20:],source.read(),header))
+                except InvalidTag:
+                    raise ValueError('密码错误或备份已损坏') from None
+        else:
+            with open(filename, encoding='utf8') as source:
+                data = json.load(source)
         if not isinstance(data, dict) or data.get('format') != 'qianyu-1':
             raise ValueError('不是签屿的备份。')
         return self.merge(data['tags'], data['files'])

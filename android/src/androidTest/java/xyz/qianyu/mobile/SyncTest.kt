@@ -18,6 +18,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun protectedSync() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val client=Cloud("https://example.invalid","test","docs",defaultJournal("docs"),"test")
+        try {
+            SyncCredentials.enable(context,client,"test")
+            check(SyncCredentials.load(context)?.account==client.account)
+        } finally { SyncCredentials.disable(context) }
+        check(SyncCredentials.load(context)==null)
+    }
     @Test fun conflictAndGroups() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("groups.db")

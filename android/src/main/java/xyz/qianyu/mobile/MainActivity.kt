@@ -616,7 +616,7 @@ class MainActivity : Activity() {
     private fun settings() {
         if (scanning) return message("后台扫描中，可切换到其他应用")
         val saved=prefs.getString("cloud",null)
-        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态","New API 设置")
+        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
             if (index==1) connect() else if (index==2) {
@@ -638,6 +638,30 @@ class MainActivity : Activity() {
                     }.setPositiveButton("完成",null).show()
             } else if (index==4) {
                 apiSettings()
+            } else if (index==5) {
+                val active=prefs.getString("autoAccount",null)
+                val fields=form()
+                val client=cloud?.takeIf { it.account==account && saved==account }
+                val pass=field(fields,"当前库应用密码").apply {
+                    inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    isSaveEnabled=false
+                    isEnabled=client!=null
+                }
+                val state=when (active) {
+                    null -> "未开启"
+                    account -> "当前库"
+                    else -> "其他库"
+                }
+                fields.addView(TextView(this).apply {
+                    text="自动同步 · $state  "+prefs.getString("autoStatus","").orEmpty()+
+                        "\n每 6 小时 · 非计费网络 · 设备加密保存密码 · 替换原自动同步库"
+                })
+                val box=dialog("Nextcloud 自动同步",fields)
+                if (active!=null) box.setNeutralButton("关闭并清除") { _,_ -> changeSync(null,"") }
+                if (client!=null) box.setPositiveButton("启用当前库") { _,_ ->
+                    if (pass.text.isEmpty()) message("缺少应用密码") else changeSync(client,pass.text.toString())
+                } else box.setPositiveButton("连接 Nextcloud") { _,_ -> connect() }
+                box.show()
             } else {
                 cloud=null
                 account=if (index==0) "local" else saved!!
@@ -766,6 +790,16 @@ class MainActivity : Activity() {
             page=0
             filter=""; label=null
             synchronize(journal==defaultJournal(client.root))
+        }
+    }
+
+    private fun changeSync(client: Cloud?,password: String) {
+        worker.execute {
+            val result=runCatching {
+                if (client==null) SyncCredentials.disable(applicationContext)
+                else SyncCredentials.enable(applicationContext,client,password)
+            }
+            runOnUiThread { message(if (result.isSuccess) "自动同步设置已更新" else "设置失败，请检查系统密钥库") }
         }
     }
 
