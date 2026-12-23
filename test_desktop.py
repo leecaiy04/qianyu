@@ -168,6 +168,15 @@ class Desktop(unittest.TestCase):
         self.assertEqual(shown, ['同步状态与冲突','备注冲突对照'])
         self.assertFalse((root/'.qianyu').exists())
         self.assertTrue(sync.paused)
+        with patch.object(Ui.QDialog, 'exec_', side_effect=[2,3]), \
+                patch.object(Ui.QInputDialog,'getMultiLineText',return_value=('合并结果',True)) as editor, \
+                patch.object(self.window,'confirm',return_value=True):
+            sync.overview()
+            self.settle()
+        self.assertEqual(editor.call_args[0][3],'当前\n\n副本')
+        self.assertEqual(lib.files()[0]['note'],'合并结果')
+        self.assertFalse((root/'.qianyu').exists())
+        self.assertTrue(sync.paused)
 
     def test_preview_filter_apply_and_undo(self):
         from PyQt5 import QtWidgets as Ui

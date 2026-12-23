@@ -281,17 +281,21 @@ def sync_overview(database, space):
         return batches, size, bool(row and row[0]), conflicts
 
 
+def conflict_values(db, space, version):
+    row = db.execute("""SELECT data FROM cloud_history WHERE space=? AND id=?
+                        AND label LIKE '备注冲突%'""", (space,version)).fetchone()
+    if not row:
+        raise ValueError('冲突副本已过期，请刷新状态。')
+    return unpack(row[0])
+
+
 def conflict_notes(database, space, version):
     with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
         db.execute('BEGIN')
-        row = db.execute("""SELECT data FROM cloud_history WHERE space=? AND id=?
-                            AND label LIKE '备注冲突%'""", (space,version)).fetchone()
-        if not row:
-            raise ValueError('冲突副本已过期，请刷新状态。')
         notes = []
-        for key, alternate in unpack(row[0]).items():
+        for key, alternate in conflict_values(db,space,version).items():
             if key[0] == 'note':
-                current = db.execute('SELECT note FROM files WHERE path=?', (key[1],)).fetchone()
+                current = db.execute('SELECT note FROM files WHERE path=? AND missing=0', (key[1],)).fetchone()
                 notes.append((key[1], current[0] if current else None, alternate))
         return sorted(notes)
 
@@ -333,6 +337,26 @@ class Journal:
                         (self.space,time.strftime('%Y-%m-%d %H:%M:%S'),label,pack(data)))
         self.db.execute('''DELETE FROM cloud_history WHERE space=? AND id NOT IN
             (SELECT id FROM cloud_history WHERE space=? ORDER BY id DESC LIMIT 30)''',(self.space,self.space))
+
+    def resolve_note(self, version, note, replacement):
+        path, current, alternate = note
+        key = ('note',path)
+        if current is None or not isinstance(replacement,str) or replacement == current:
+            raise ValueError('没有可保存的备注变更。')
+        # Leave room for the parent batch name in the next sync record.
+        if len(encode([[list(key),replacement or None,'0' * 122]])) > MAX_BYTES:
+            raise ValueError('合并后的备注超过单条同步上限，请缩短。')
+        with self.db:
+            self.db.execute('BEGIN IMMEDIATE')
+            saved = conflict_values(self.db,self.space,version)
+            if key not in saved or saved[key] != alternate:
+                raise ValueError('冲突副本已改变，请重新对照。')
+            updated = self.db.execute('UPDATE files SET note=? WHERE path=? AND missing=0 AND note=?',
+                                      (replacement,path,current))
+            if not updated.rowcount:
+                raise ValueError('文件或当前备注已改变，请重新对照。')
+            self.history('备注冲突 · 合并前 · 1 项', {key:current or None})
+        return '已更新一条备注，合并前的文字已保存在同步历史'
 
     def capture(self):
         actual = snapshot(self.library,self.config)

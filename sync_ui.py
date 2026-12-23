@@ -325,6 +325,7 @@ class Sync:
         if not self.config:
             self.settings()
             return
+        window.save_note()
         database, space = window.library.database, self.config['space']
         def show(summary):
             if self.config.get('space') != space or window.library.database != database:
@@ -370,14 +371,14 @@ class Sync:
             dialog.deleteLater()
             if result == 2:
                 window.run_tool('读取冲突副本', lambda stop: conflict_notes(database,space,version),
-                                self.compare_notes)
+                                lambda notes:self.compare_notes(notes,space,version))
             elif result == 1:
                 self.run(True)
 
         window.run_tool('读取同步状态', lambda stop: sync_overview(database,space), show)
 
-    def compare_notes(self, notes):
-        if not notes:
+    def compare_notes(self, notes, space, version):
+        if not notes or space != self.config.get('space'):
             return
         dialog = Ui.QDialog(self.window)
         dialog.setWindowTitle('备注冲突对照')
@@ -398,9 +399,13 @@ class Sync:
             columns.addLayout(column)
             fields.append((field,copy))
         layout.addLayout(columns)
+        use_copy = button('check','用冲突副本替换当前备注',lambda:dialog.done(2),'采用副本')
+        combine = button('file-text','编辑合并后的备注',lambda:dialog.done(3),'编辑合并…',True)
         def display(index):
             path, current, alternate = notes[index]
             paths.setToolTip(path)
+            use_copy.setEnabled(current is not None and current != (alternate or ''))
+            combine.setEnabled(current is not None)
             for (field,copy),value in zip(fields,(current,alternate)):
                 field.setPlainText(value or '')
                 field.setPlaceholderText('本机暂无此文件' if field is fields[0][0] and value is None else '空备注')
@@ -409,10 +414,36 @@ class Sync:
         display(0)
         close = Ui.QPushButton('关闭')
         close.clicked.connect(dialog.reject)
-        layout.addLayout(line(None,close))
+        layout.addLayout(line(close,None,use_copy,combine))
         dialog.resize(730,430)
-        dialog.exec_()
-        dialog.deleteLater()
+        try:
+            while True:
+                action = dialog.exec_()
+                if action not in (2,3):
+                    return
+                note = notes[paths.currentIndex()]
+                path, current, alternate = note
+                replacement = alternate or ''
+                if action == 3:
+                    initial = '\n\n'.join(dict.fromkeys(filter(None,(current,alternate))))
+                    replacement, accepted = Ui.QInputDialog.getMultiLineText(
+                        self.window,'编辑合并 · ' + Path(path).name,'合并后的备注',initial)
+                    if not accepted:
+                        continue
+                if replacement == current:
+                    continue
+                verb = '更新' if replacement else '清空'
+                if not self.window.confirm('%s「%s」的备注？\n合并前的文字将留在本机历史，变更会随下次同步发送。'
+                                           % (verb,path)):
+                    continue
+                config = self.config.copy()
+                if config.get('space') != space:
+                    raise ValueError('同步设置已改变，请重新打开冲突对照。')
+                self.window.metadata('合并备注', lambda library: Journal(library,config).resolve_note(
+                    version,note,replacement), keep_undo=True)
+                return
+        finally:
+            dialog.deleteLater()
 
     def history(self):
         library = self.window.library

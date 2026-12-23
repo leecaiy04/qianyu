@@ -180,6 +180,67 @@ class BatchReview(unittest.TestCase):
             conflict_notes(source.database, 'other', conflicts[0][0])
         self.assertEqual(source.db.total_changes, before)
 
+    def test_merge_single_conflict_and_propagate(self):
+        config = dict(space='merge',rules=False,filters=False)
+        lib = self.library
+        one,two = lib.files()[:2]
+        lib.note(one['id'],'旧版本')
+        lib.note(two['id'],'不变')
+        lib.star([one['id']],True)
+        journal = Journal(lib,config)
+        journal.prepare()
+        with lib.db:
+            journal.history('备注冲突 · 2 项',{('note',one['path']):'副本', ('note',two['path']):None})
+        version = sync_overview(lib.database,'merge')[3][0][0]
+        notes = conflict_notes(lib.database,'merge',version)
+        note = next(n for n in notes if n[0]==one['path'])
+        journal.resolve_note(version,note,'合并后')
+        journal.prepare()
+        self.assertEqual([r['note'] for r in lib.files()[:2]],['合并后','不变'])
+        self.assertTrue(lib.files()[0]['starred'])
+        previous = sync_overview(lib.database,'merge')[3][0][0]
+        self.assertEqual(conflict_notes(lib.database,'merge',previous),[(one['path'],'合并后','旧版本')])
+        other = Library(self.root.parent/'目标库')
+        self.addCleanup(other.db.close)
+        other.sync(scan(self.root))
+        data = [(n,decode_batch(n,b)) for n,b in lib.db.execute(
+            'SELECT name,outbox FROM cloud_log ORDER BY name')]
+        self.assertEqual(Journal(other,config).receive(data),0)
+        self.assertEqual([r['note'] for r in other.files()[:2]],['合并后','不变'])
+        journal.resolve_note(version,next(n for n in notes if n[0]==two['path']),'')
+        self.assertEqual(lib.files()[1]['note'],'')
+        before_clear = sync_overview(lib.database,'merge')[3][0][0]
+        journal.restore(before_clear)
+        self.assertEqual([r['note'] for r in lib.files()[:2]],['合并后','不变'])
+        self.assertTrue(lib.files()[0]['starred'])
+        journal.restore(previous)
+        self.assertEqual([r['note'] for r in lib.files()[:2]],['旧版本','不变'])
+
+    def test_conflict_rejects_stale_or_unavailable(self):
+        lib = self.library
+        journal = Journal(lib,dict(space='conflict',rules=False,filters=False))
+        row = lib.files()[0]
+        with lib.db:
+            journal.history('备注冲突 · 1 项',{('note',row['path']):'副本'})
+        version = sync_overview(lib.database,'conflict')[3][0][0]
+        note = conflict_notes(lib.database,'conflict',version)[0]
+        lib.note(row['id'],'后来修改')
+        with self.assertRaisesRegex(ValueError,'改变'):
+            journal.resolve_note(version,note,'不应写入')
+        with self.assertRaisesRegex(ValueError,'过期'):
+            journal.resolve_note(version+100,note,'不应写入')
+        with self.assertRaisesRegex(ValueError,'副本'):
+            journal.resolve_note(version,(row['path'],'后来修改','其他'),'不应写入')
+        with patch('cloud.MAX_BYTES',160),self.assertRaisesRegex(ValueError,'上限'):
+            journal.resolve_note(version,note,'合并'*200)
+        with lib.db:
+            lib.db.execute('UPDATE files SET missing=1 WHERE id=?',(row['id'],))
+        self.assertIsNone(conflict_notes(lib.database,'conflict',version)[0][1])
+        with self.assertRaisesRegex(ValueError,'改变'):
+            journal.resolve_note(version,(row['path'],'后来修改','副本'),'不应写入')
+        self.assertEqual(len(sync_overview(lib.database,'conflict')[3]),1)
+        self.assertEqual(lib.files()[0]['note'],'后来修改')
+
     def test_stale_and_cancel(self):
         review = self.preview()
         self.file.write_bytes(b'changed after preview')
