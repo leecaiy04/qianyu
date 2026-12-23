@@ -1,6 +1,18 @@
 import unittest
 
-from library import filter_files, split_query, inline_tags, related_tags
+from library import filter_files, split_query, inline_tags, related_tags, date_span, time_field
+
+
+class TimeFields(unittest.TestCase):
+    def test_period(self):
+        self.assertIsNone(date_span('2025-02-29'))
+        self.assertEqual(date_span('2024年2月'),('2024-02-01','2024-02-29'))
+        tags = {i:dict(category='',name=name,aliases='') for i,name in enumerate(
+            ['2024','2024年02月','2024-02-29','2024-01-30至2024-02-01','2024-03-01','非日期'])}
+        rows = [dict(id=i,tags={i},missing=False) for i in tags]
+        self.assertEqual(time_field(dict(category='时间/2024/02',name='29')),date_span('2024-02-29'))
+        for value,expected in [('2024',[0,1,2,3,4]),('2024-02',[1,2,3]),('2024-02-29',[2])]:
+            self.assertEqual([r['id'] for r in filter_files(rows,tags,period=date_span(value))],expected)
 
 
 class TagSearch(unittest.TestCase):

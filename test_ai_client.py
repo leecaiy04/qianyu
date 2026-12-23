@@ -3,12 +3,19 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
-from ai_client import McpClient, endpoint, new_api
+from ai_client import McpClient, endpoint, new_api, models
 
 
 class MockService(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
+
+    def do_GET(self):
+        self.server.calls.append((self.path,self.headers,None))
+        self.send_response(200)
+        self.send_header('Content-Type','application/json')
+        self.end_headers()
+        self.wfile.write(b'{"data":[{"id":"demo"},{"id":"alpha"},{"id":"demo"},{}]}')
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
@@ -58,6 +65,10 @@ class Clients(unittest.TestCase):
                     if body['method']!='initialize':
                         self.assertEqual(headers['Mcp-Session-Id'],'mock-id')
                 self.assertEqual(server.calls[-1][2]['params']['arguments'],{'value':'样本'})
+                for url in (base,base+'/v1/'):
+                    self.assertEqual(models(url,'sample-a'),['alpha','demo'])
+                    self.assertEqual(server.calls[-1][0],'/v1/models')
+                    self.assertEqual(server.calls[-1][1]['Authorization'],'Bearer sample-a')
             finally:
                 server.shutdown()
                 thread.join()

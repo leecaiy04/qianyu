@@ -23,7 +23,10 @@ def post(address, token, payload, headers=None):
     if token:
         fields['Authorization'] = 'Bearer ' + token
     try:
-        connection.request('POST', url.path or '/', json.dumps(payload).encode(), fields)
+        if payload is None:
+            connection.request('GET', url.path or '/', headers=fields)
+        else:
+            connection.request('POST', url.path or '/', json.dumps(payload).encode(), fields)
         response = connection.getresponse()
         if response.status not in (200,202,204):
             raise ValueError('服务返回 HTTP %d，请检查地址、密钥和权限。' % response.status)
@@ -31,7 +34,7 @@ def post(address, token, payload, headers=None):
         if response.status in (202,204):
             return {},session
         limit = 2000000
-        if response.headers.get_content_type() == 'text/event-stream':
+        if payload is not None and response.headers.get_content_type() == 'text/event-stream':
             parts = []
             while limit > 0:
                 line = response.readline(limit+1)
@@ -54,10 +57,27 @@ def post(address, token, payload, headers=None):
         connection.close()
 
 
-def new_api(address, model, token, instruction, text):
+def api_base(address):
     base = address.rstrip('/')
+    endpoint(base)
     if not base.endswith('/v1'):
         base += '/v1'
+    return base
+
+
+def models(address, token):
+    result,_ = post(api_base(address)+'/models',token,None)
+    rows = result.get('data') if isinstance(result,dict) else None
+    if isinstance(rows,list):
+        names = sorted({row['id'].strip() for row in rows if isinstance(row,dict)
+                        and isinstance(row.get('id'),str) and row['id'].strip()},key=str.casefold)
+        if names:
+            return names
+    raise ValueError('未取得可用模型，请检查密钥权限或手填模型名')
+
+
+def new_api(address, model, token, instruction, text, tags_only=False):
+    base = api_base(address)
     messages = [dict(role='system',content=instruction),dict(role='user',content=text)]
     result,_ = post(base+'/chat/completions',token,dict(model=model,messages=messages,
                     stream=False,max_tokens=512))
@@ -66,11 +86,13 @@ def new_api(address, model, token, instruction, text):
         if content.startswith('```') and content.endswith('```'):
             content = content.partition('\n')[2][:-3]
         data = json.loads(content)
-        if isinstance(data,dict) and isinstance(data.get('summary'),str):
+        if tags_only and isinstance(data,dict) and isinstance(data.get('tags'),list):
+            return data
+        if not tags_only and isinstance(data,dict) and isinstance(data.get('summary'),str):
             return data
     except (KeyError,IndexError,TypeError,ValueError,AttributeError):
         pass
-    raise ValueError('模型未返回包含 summary 的 JSON 对象')
+    raise ValueError('模型未返回标签数组' if tags_only else '模型未返回包含 summary 的 JSON 对象')
 
 
 class McpClient:

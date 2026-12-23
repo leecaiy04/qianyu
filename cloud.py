@@ -159,6 +159,16 @@ def validate(key, value):
     if kind == 'rule':
         return isinstance(value,list) and all(isinstance(word,str) and word.strip() for word in value)
     if kind == 'filter':
+        if isinstance(value,dict) and value.get('period') is not None:
+            from datetime import date
+            period = value['period']
+            if not isinstance(period,list) or len(period)!=2:
+                return False
+            try:
+                if any(date.fromisoformat(x).isoformat()!=x for x in period) or period[0]>period[1]:
+                    return False
+            except (ValueError,TypeError):
+                return False
         return (isinstance(value,dict) and isinstance(value.get('query'),str) and type(value.get('view')) is int
                 and value['view'] in range(4)
                 and isinstance(value.get('fulltext'),bool) and isinstance(value.get('tags'),list)

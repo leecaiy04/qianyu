@@ -1,4 +1,6 @@
 import csv
+import calendar
+from datetime import date
 import hashlib
 import json
 import os
@@ -485,11 +487,52 @@ def tag_path(tag):
     return '/'.join(parts + [tag['name']])
 
 
+def date_span(value):
+    match = re.fullmatch(r'(\d{4})(?:[-./年](\d{1,2})(?:[-./月](\d{1,2})日?|月)?|年)?',value.strip())
+    if not match:
+        return
+    year,month,day = (int(part) if part else None for part in match.groups())
+    try:
+        first = date(year,month if month is not None else 1,day if day is not None else 1)
+        last = first if day else date(year,month,calendar.monthrange(year,month)[1]) if month else date(year,12,31)
+        return first.isoformat(),last.isoformat()
+    except ValueError:
+        return
+
+
+def time_field(tag):
+    path = tag_path(tag).lstrip('#')
+    for prefix in ('时间/','日期/','时间:','时间：'):
+        if path.startswith(prefix):
+            path = path[len(prefix):]
+            break
+    for text in (path,tag['name'].lstrip('#')):
+        parts = re.split(r'\s*(?:至|~|～|—|\.\.)\s*',text)
+        if len(parts)==1:
+            span = date_span(text)
+            if span:
+                return span
+        elif len(parts)==2:
+            start,end = map(date_span,parts)
+            if start and end and start[0]<=end[1]:
+                return start[0],end[1]
+
+
 def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0,
-                 hits=None, stop=lambda:False):
+                 hits=None, stop=lambda:False, period=None):
     selected = selected or set()
     words, branches = split_query(query)
     conditions = []
+    if period:
+        start,end = period
+        matching = set()
+        for key,tag in tags.items():
+            span = time_field(tag)
+            if span and span[0]<=end and span[1]>=start:
+                if (span[0]<start or span[1]>end) and not re.search(r'至|~|～|—|\.\.',tag_path(tag)):
+                    continue
+                matching.add(key)
+        conditions.append((matching,False))
     if branches:
         paths = {key:tag_path(tag).casefold()+'/' for key,tag in tags.items()}
         for path, excluded in branches:
