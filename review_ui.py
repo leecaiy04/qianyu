@@ -1,60 +1,117 @@
 """Desktop batch review. Only the visible cells need Qt widgets."""
+from pathlib import Path
+
 from PyQt5 import QtCore as Core, QtWidgets as Ui
 from PyQt5.QtCore import Qt
 
 from library import tag_path
-from review import MAX_REMOTE_FILES
+from review import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_CONCURRENCY
 from widgets import BASE, button, icon, line
 
 
 class ReviewOptions(Ui.QDialog):
-    def __init__(self, parent, selection, results):
+    def __init__(self, parent, selection, results, all_rows, root, remote=False):
         super().__init__(parent)
-        self.setWindowTitle('批量推荐标签')
+        self.remote = remote
+        self.root = root
+        self.setWindowTitle('AI 推荐标签' if remote else '本机推荐标签')
         layout = Ui.QFormLayout(self)
+        self.sources = [[r for r in rows if not r['missing']] for rows in (selection,results,(),all_rows)]
+        selected,filtered,_,total = map(len,self.sources)
         self.scope = Ui.QComboBox()
-        self.scope.addItems(['选中文件 · %d' % selection, '当前筛选结果 · %d' % results])
-        self.scope.model().item(0).setEnabled(bool(selection))
-        self.scope.setCurrentIndex(0 if selection else 1)
-        self.mode = Ui.QComboBox()
-        self.mode.addItems(['离线 · 已有标签和文件名日期', '离线 · 仅已有标签',
-                            '离线 · 仅文件名日期', 'New API · 仅选中文件'])
-        self.text = Ui.QCheckBox('同时发送备注和已索引正文片段')
-        self.text.hide()
-        self.local_text = Ui.QCheckBox('本机匹配已索引正文和图片文字的前 8192 字')
+        self.scope.addItems(['选中文件 · %d' % selected, '当前筛选结果 · %d' % filtered,
+                             '指定文件夹及子文件夹', '整个资料库 · %d' % total])
+        self.scope.model().item(0).setEnabled(bool(selected))
+        self.scope.setCurrentIndex(0 if selected else 1)
+        layout.addRow('范围', self.scope)
+        self.folder = Ui.QLineEdit()
+        self.folder.setReadOnly(True)
+        self.folder.setPlaceholderText('请选择库内文件夹')
+        self.browse = button('folder-open','选择文件夹',self.choose_folder,'选择文件夹')
+        self.browse.setAutoDefault(False)
+        layout.addRow(line(self.folder,self.browse))
+        self.untagged = Ui.QCheckBox('只处理未贴标签的文件')
+        layout.addRow(self.untagged)
+        if remote:
+            self.text = Ui.QCheckBox('同时发送备注和已索引正文片段')
+            layout.addRow(self.text)
+            self.batch = Ui.QSpinBox()
+            self.batch.setRange(1, MAX_BATCH_SIZE)
+            self.batch.setValue(DEFAULT_BATCH_SIZE)
+            self.batch.setSuffix(' 个文件')
+            self.concurrent = Ui.QSpinBox()
+            self.concurrent.setRange(1, MAX_CONCURRENCY)
+            self.concurrent.setSuffix(' 个请求')
+            layout.addRow('每次最多合并',line(self.batch,Ui.QLabel('同时最多发送'),self.concurrent))
+            self.batch.valueChanged.connect(self.estimate)
+        else:
+            self.mode = Ui.QComboBox()
+            self.mode.addItems(['已有标签和文件名日期', '仅已有标签', '仅文件名日期'])
+            self.local_text = Ui.QCheckBox('本机匹配已索引正文和图片文字的前 8192 字')
+            layout.addRow('匹配内容',self.mode)
+            layout.addRow(self.local_text)
+            self.mode.currentIndexChanged.connect(lambda index:self.local_text.setVisible(index < 2))
         self.hint = Ui.QLabel()
         self.hint.setTextFormat(Qt.PlainText)
         self.hint.setWordWrap(True)
-        layout.addRow('来源', self.mode)
-        layout.addRow('范围', self.scope)
-        layout.addRow(self.local_text)
-        layout.addRow(self.text)
         layout.addRow(self.hint)
         controls = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Ok | Ui.QDialogButtonBox.Cancel)
         controls.button(Ui.QDialogButtonBox.Cancel).setText('取消')
         self.start = controls.button(Ui.QDialogButtonBox.Ok)
-        self.start.setText('生成预览')
+        self.start.setText('下一步' if remote else '生成预览')
         self.start.setObjectName('main')
         controls.accepted.connect(self.accept)
         controls.rejected.connect(self.reject)
         layout.addRow(controls)
 
-        def change(index):
-            remote = index == 3
-            self.text.setVisible(remote)
-            self.local_text.setVisible(index < 2)
-            self.scope.setEnabled(not remote)
-            if remote:
-                self.scope.setCurrentIndex(0)
-            elif not selection:
-                self.scope.setCurrentIndex(1)
-            enabled = not remote or 0 < selection <= MAX_REMOTE_FILES
-            self.start.setEnabled(enabled)
-            self.hint.setText('请先选中 1 至 %d 个文件' % MAX_REMOTE_FILES if not enabled else '')
-            self.hint.setVisible(not enabled)
-        self.mode.currentIndexChanged.connect(change)
-        change(0)
-        self.resize(410, 140)
+        self.scope.currentIndexChanged.connect(self.change)
+        self.untagged.toggled.connect(self.change)
+        self.change()
+        self.resize(460, self.sizeHint().height())
+
+    def choose_folder(self):
+        start = self.root / self.folder.text()
+        chosen = Ui.QFileDialog.getExistingDirectory(self,'选择文件夹及其子文件夹',str(start))
+        if not chosen:
+            return
+        try:
+            relative = Path(chosen).resolve().relative_to(self.root).as_posix()
+        except ValueError:
+            Ui.QMessageBox.warning(self,'范围无效','请选择当前资料库内的文件夹。')
+            return
+        if relative == '.':
+            self.scope.setCurrentIndex(3)
+            return
+        self.folder.setText(relative)
+        self.folder.setToolTip(relative)
+        self.sources[2] = [r for r in self.sources[3] if r['path'].startswith(relative + '/')]
+        self.change()
+
+    def change(self):
+        index = self.scope.currentIndex()
+        self.folder.setVisible(index == 2)
+        self.browse.setVisible(index == 2)
+        rows = self.sources[index]
+        self.rows = [r for r in rows if not r['tags']] if self.untagged.isChecked() else rows
+        self.start.setEnabled(bool(self.rows))
+        self.estimate()
+
+    def estimate(self):
+        count = len(self.rows)
+        if not count:
+            self.hint.setText('请选择文件夹' if self.scope.currentIndex()==2 and not self.folder.text()
+                              else '此范围内没有可处理的文件')
+        elif self.remote:
+            size = self.batch.value()
+            self.hint.setText('%d 个文件 · 预计约 %d 次请求，内容较长时会拆分' %
+                              (count,(count+size-1)//size))
+        else:
+            self.hint.setText('%d 个文件 · 仅在本机处理' % count)
+
+    def scope_name(self):
+        if self.scope.currentIndex() == 2:
+            return self.folder.text() + '（含子文件夹）'
+        return self.scope.currentText().split(' · ')[0]
 
 
 class RuleManager(Ui.QDialog):
@@ -202,7 +259,7 @@ class ReviewDialog(Ui.QDialog):
     def __init__(self, parent, review):
         super().__init__(parent)
         self.setWindowTitle('移除本机规则贴标' if review.removing else
-                            ('文件名规则预览' if review.rule else '贴标预览'))
+                            ('文件名规则预览' if review.rule else 'AI 推荐标签 · 预览' if review.remote else '贴标预览'))
         available = Ui.QApplication.primaryScreen().availableGeometry()
         self.resize(min(940, available.width()-32), min(570, available.height()-60))
         self.model = Changes(review, self)
@@ -221,7 +278,7 @@ class ReviewDialog(Ui.QDialog):
         self.search.setClearButtonEnabled(True)
         self.kind = Ui.QComboBox()
         self.kind.addItems(['所有定义', '已有标签', '新建标签'])
-        if review.rule or review.removing:
+        if review.rule or review.removing or review.remote:
             self.kind.hide()
         self.only_checked = Ui.QCheckBox('只看已勾选')
         self.select_all = button('check', '勾选当前可见项', lambda: self.model.mark(True), '勾选可见项')

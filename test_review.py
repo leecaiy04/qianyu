@@ -2,6 +2,8 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import unittest
 from unittest.mock import patch
 
@@ -83,6 +85,102 @@ class BatchReview(unittest.TestCase):
         with self.assertRaises(ValueError):
             apply_review(self.library, review, range(4))
         self.assertFalse(self.library.tags())
+        self.assertFalse(any(r['tags'] for r in self.library.files()))
+
+    def test_http_batches_concurrency_and_privacy(self):
+        self.library.save_tag('合同')
+        self.library.save_tag('报销')
+        tags = self.library.tags()
+        sample = self.library.files()[0]
+        rows = [dict(sample,id=i,name='同名.txt',path='私密目录/%d/同名.txt'%i,note='私密备注')
+                for i in range(47)]
+        lock, first_pair = threading.Lock(), threading.Barrier(2,timeout=5)
+        calls = []
+        class Handler(BaseHTTPRequestHandler):
+            active = peak = 0
+
+            def log_message(self,*args):
+                pass
+
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                files = json.loads(data['messages'][1]['content'])['files']
+                with lock:
+                    calls.append((self.path,data,files))
+                    number = len(calls)
+                    Handler.active += 1
+                    Handler.peak = max(Handler.peak,Handler.active)
+                if number<=2:
+                    first_pair.wait()
+                results = [dict(id=f['id'],tags=['合同' if int(f['id'][1:])%2 else '报销','陌生'])
+                           for f in reversed(files)]
+                answer = dict(choices=[dict(message=dict(content=json.dumps(dict(results=results))))])
+                with lock:
+                    Handler.active -= 1
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(answer).encode())
+
+        with ThreadingHTTPServer(('127.0.0.1',0),Handler) as server:
+            thread = threading.Thread(target=server.serve_forever,daemon=True)
+            thread.start()
+            try:
+                base = 'http://127.0.0.1:%d' % server.server_port
+                result = remote_review(rows,tags,self.library.database,base,'model','test',False,
+                                       lambda:False,lambda _:None,10,2)
+            finally:
+                server.shutdown()
+                thread.join()
+        self.assertEqual((result.requests,result.scanned,Handler.peak),(5,47,2))
+        self.assertEqual(result.warnings,[])
+        self.assertEqual([item.path for item in result.changes],[r['path'] for r in rows])
+        self.assertEqual(sorted(len(files) for _,_,files in calls),[7,10,10,10,10])
+        for path,data,files in calls:
+            self.assertEqual(path,'/v1/chat/completions')
+            self.assertGreaterEqual(data['max_tokens'],len(files)*128)
+            self.assertNotIn('私密',str(data))
+            for item in files:
+                self.assertEqual(set(item),{'id','filename','labels'})
+                self.assertEqual(item['filename'],'同名.txt')
+        self.assertEqual({change.path:change.label for change in result.changes},
+                         {row['path']:('报销' if i%2 else '合同') for i,row in enumerate(rows)})
+
+    def test_reject_duplicate_and_missing_file_ids(self):
+        key = self.library.save_tag('合同')
+        self.library.save_tag('会议')
+        rows = self.library.files()
+        rows[1]['tags'] = {key}
+        results = [dict(id='f1',tags=['合同']),dict(id='f1',tags=['会议']),
+                   dict(id='f2',tags=['合同','会议',True,'会议']),dict(id='f4',tags=['合同']),
+                   dict(id=['f3'],tags=['会议'])]
+        with patch('review.new_api',return_value=dict(results=results)):
+            data = remote_review(rows,self.library.tags(),self.library.database,'http://localhost','demo','key',
+                                 False,lambda:False,lambda _:None)
+        self.assertEqual([(c.path,c.label) for c in data.changes],[(rows[1]['path'],'会议')])
+        self.assertIn(rows[0]['path'],str(data.warnings))
+        self.assertIn(rows[2]['path'],str(data.warnings))
+        self.assertIn('未知编号',str(data.warnings))
+
+    def test_stop_retains_finished_batches_and_respects_size(self):
+        self.library.save_tag('合同')
+        rows = self.library.files()
+        with self.library.db:
+            self.library.db.executemany('INSERT INTO documents VALUES (?,?)',[(r['id'],'文'*3000) for r in rows])
+        for row in rows:
+            row['note'] = '注'*1200
+        halt = threading.Event()
+        def respond(*args,**kwargs):
+            text = args[4]
+            self.assertLessEqual(len(text.encode()),24576)
+            files = json.loads(text)['files']
+            self.assertEqual(len(files),2)
+            halt.set()
+            return dict(results=[dict(id=f['id'],tags=['合同']) for f in files])
+        with patch('review.new_api',side_effect=respond):
+            result = remote_review(rows,self.library.tags(),self.library.database,'http://localhost','demo','key',
+                                   True,halt.is_set,lambda _:None)
+        self.assertEqual((result.requests,len(result.changes)),(1,2))
+        self.assertIn('停止',str(result.warnings))
         self.assertFalse(any(r['tags'] for r in self.library.files()))
         review = self.preview()
         apply_review(self.library, review, range(4))
@@ -275,9 +373,9 @@ class BatchReview(unittest.TestCase):
         with self.library.db:
             self.library.db.execute('INSERT INTO documents VALUES (?,?)', (row['id'], '文' * 3000))
 
-        def remote(items, text=False):
+        def remote(items, text=False, batch_size=10):
             return remote_review(items, tags, self.library.database, 'http://localhost', 'mock', 'key',
-                                 text, lambda: False, lambda message: None)
+                                 text, lambda: False, lambda message: None,batch_size)
         with patch('review.new_api', return_value={'tags': ['合同', '合同', '陌生', 0]}) as mock:
             data = remote([row])
             self.assertEqual(len(data.changes), 1)
@@ -286,9 +384,9 @@ class BatchReview(unittest.TestCase):
             sent = json.loads(mock.call_args[0][4])
             self.assertEqual((len(sent['note']), len(sent['body'])), (1200, 2400))
             with self.assertRaises(ValueError):
-                remote([row] * 21)
+                remote([row],batch_size=0)
         with patch('review.new_api', side_effect=OSError('private key')):
-            data = remote(rows * 2)
+            data = remote(rows * 2,batch_size=1)
             self.assertEqual(data.requests, 3)
             self.assertNotIn('private key', str(data.warnings))
         self.assertFalse(any(r['tags'] for r in self.library.files()))

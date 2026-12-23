@@ -4,6 +4,7 @@ import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
+from functools import lru_cache
 from pathlib import Path
 import sys
 import uuid
@@ -12,33 +13,44 @@ from library import Library
 
 
 def rank_tags(database, row, tags, stop, body=None):
-    path = Path(row['path'])
-    folder = path.parent.as_posix()
-    history = Counter()
     with closing(sqlite3.connect(str(database))) as db:
         if body is None:
             cached = db.execute('SELECT substr(body,1,8192) FROM documents WHERE file=?', (row['id'],)).fetchone()
             body = cached[0] if cached else ''
-        prefix = '' if folder == '.' else folder + '/'
         db.set_progress_handler(lambda: int(stop()), 1000)
-        for key, in db.execute('''SELECT links.tag FROM files JOIN links ON files.id=links.file
-                WHERE files.path>=? AND files.path<? AND files.missing=0 AND files.id!=?
+        return tag_ranker(db,tags,stop)(row,body)
+
+
+def tag_ranker(db, tags, stop):
+    clues = {key:[word.strip().casefold() for word in [tag['name']] +
+                  re.split(r'[,，、;；\n]+',tag['aliases']) if word.strip()]
+             for key,tag in tags.items()}
+
+    @lru_cache(maxsize=64)
+    def folder_counts(folder):
+        prefix = '' if folder == '.' else folder + '/'
+        # The current file's own tags are excluded from candidates below.
+        return Counter(key for key, in db.execute('''SELECT links.tag FROM files JOIN links ON files.id=links.file
+                WHERE files.path>=? AND files.path<? AND files.missing=0
                 AND instr(substr(files.path,length(?)+1),'/')=0 LIMIT 1200''',
-                (prefix, prefix[:-1]+'0' if prefix else chr(0x10ffff), row['id'], prefix)):
-            if stop():
-                return []
-            history[key] += 1
+                (prefix, prefix[:-1]+'0' if prefix else chr(0x10ffff), prefix)))
+
+    def rank(row,body):
+        path = Path(row['path'])
+        folder = path.parent.as_posix()
+        return score_tags(row,body,path,folder,clues,folder_counts(folder),stop)
+    return rank
+
+
+def score_tags(row,body,path,folder,clues,history,stop):
     fields = [(path.stem.casefold(),10,'文件名'), (folder.casefold(),6,'目录'),
               (row['note'].casefold(),7,'备注'), (body.casefold(),4,'正文')]
     ranked = []
-    for key, tag in tags.items():
+    for key, words in clues.items():
         if stop():
             return []
         if key in row['tags']:
             continue
-        words = [tag['name'].casefold()] + [word.casefold() for word in
-                re.split(r'[,，、;；\n]+',tag['aliases']) if word.strip()]
-        words = [word.strip() for word in words if word.strip()]
         score, reasons = 0, []
         for source, weight, reason in fields:
             match = next((word for word in words if word in source), None)

@@ -76,22 +76,28 @@ def models(address, token):
     raise ValueError('未取得可用模型，请检查密钥权限或手填模型名')
 
 
-def new_api(address, model, token, instruction, text, tags_only=False):
+def new_api(address, model, token, instruction, text, tags_only=False, batch_count=0):
     base = api_base(address)
     messages = [dict(role='system',content=instruction),dict(role='user',content=text)]
     result,_ = post(base+'/chat/completions',token,dict(model=model,messages=messages,
-                    stream=False,max_tokens=512))
+                    stream=False,max_tokens=max(512,min(4096,batch_count*128))))
     try:
         content = result['choices'][0]['message']['content'].strip()
         if content.startswith('```') and content.endswith('```'):
             content = content.partition('\n')[2][:-3]
         data = json.loads(content)
+        if batch_count:
+            if isinstance(data,dict) and isinstance(data.get('results'),list):
+                return data
+            raise ValueError()
         if tags_only and isinstance(data,dict) and isinstance(data.get('tags'),list):
             return data
         if not tags_only and isinstance(data,dict) and isinstance(data.get('summary'),str):
             return data
     except (KeyError,IndexError,TypeError,ValueError,AttributeError):
         pass
+    if batch_count:
+        raise ValueError('模型未返回 results 数组')
     raise ValueError('模型未返回标签数组' if tags_only else '模型未返回包含 summary 的 JSON 对象')
 
 

@@ -9,6 +9,7 @@ import uuid
 from collections import Counter
 from datetime import datetime
 from pathlib import Path
+from threading import Event
 
 from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
@@ -134,6 +135,10 @@ class Window(Ui.QMainWindow):
         layout.addWidget(self.middle, 1)
         layout.addWidget(self.detail)
         self.statusBar().setSizeGripEnabled(False)
+        self.ai_stop = None
+        self.stop_recommend = button('x','停止后续请求，保留已返回的建议',self.stop_tool,'停止 AI 推荐')
+        self.statusBar().addPermanentWidget(self.stop_recommend)
+        self.stop_recommend.hide()
         self.cloud = Sync(self)
         self.theme(self.settings.value('dark',False,type=bool))
         self.keys = []
@@ -481,6 +486,8 @@ class Window(Ui.QMainWindow):
         self.model.reset([], {})
         self.query_job.cancel()
         self.tool_job.cancel()
+        self.ai_stop = None
+        self.stop_recommend.hide()
         self.watch_timer.stop()
         self.pending_folders.clear()
         if self.watch.directories():
@@ -1044,7 +1051,6 @@ class Window(Ui.QMainWindow):
                 if parent:
                     menu.addAction(icon('refresh-cw'), '刷新所在目录', lambda: self.refresh(scopes=[parent])).setEnabled(
                         not self.worker and not self.tool_job.current)
-                menu.addAction('推荐标签…', lambda: self.recommend(row)).setEnabled(not self.tool_job.current and not self.worker)
                 menu.addAction('提取行内标签…', lambda: self.extract_inline(row)).setEnabled(not self.tool_job.current and not self.worker)
                 if row['kind'] == '图片' and Path(row['path']).suffix.lower() in IMAGES:
                     menu.addAction('识别图片文字…', lambda: self.ocr(row)).setEnabled(not self.tool_job.current and not self.worker)
@@ -1054,13 +1060,22 @@ class Window(Ui.QMainWindow):
         menu.addAction('复制路径', self.copy_path)
         menu.addSeparator()
         menu.addAction('贴标签', self.batch)
-        menu.addAction('批量推荐标签…', self.batch_suggest).setEnabled(
-            not self.worker and not self.tool_job.current and self.view != 3)
+        self.recommend_actions(menu, self.selected())
         if self.view != 3 and any(row['kind'] == '图片' for row in self.selected()):
             menu.addAction('批量图片识字…', self.batch_ocr).setEnabled(not self.worker and not self.tool_job.current)
         menu.addAction('切换星标', self.toggle_star)
         menu.exec_(self.listing.viewport().mapToGlobal(point))
         menu.deleteLater()
+
+    def recommend_actions(self, menu, selected=None):
+        idle = not self.worker and not self.tool_job.current
+        enabled = idle and (bool(self.counts[0]) if selected is None else any(not r['missing'] for r in selected))
+        menu.addAction(icon('tags'),'AI 推荐标签…',self.ai_recommend).setEnabled(enabled)
+        if selected and len(selected)==1:
+            local = lambda: self.recommend(selected[0])
+        else:
+            local = self.batch_suggest
+        menu.addAction('本机推荐标签…',local).setEnabled(enabled)
 
     def relink(self, row):
         root = self.library.root
@@ -1367,6 +1382,11 @@ class Window(Ui.QMainWindow):
         self.tool_job.submit(work, finished)
 
     def stop_tool(self):
+        if self.ai_stop is not None:
+            self.ai_stop.set()
+            self.stop_recommend.setEnabled(False)
+            self.statusBar().showMessage('已停止派发，正在等待已发送的请求结束…')
+            return
         self.tool_job.cancel()
         self.statusBar().showMessage('已请求停止任务，已写入的索引会保留', 5000)
 
@@ -1583,50 +1603,83 @@ class Window(Ui.QMainWindow):
         self.run_tool('核对目录计划', lambda stop: plan_review(rows, tags, load_plan(filename), stop),
                       self.review_batch)
 
-    def batch_suggest(self):
+    def ai_recommend(self):
+        self.batch_suggest(remote=True)
+
+    def batch_suggest(self, remote=False):
         if self.worker or self.tool_job.current or self.query_job.current or self.debounce.isActive():
             self.statusBar().showMessage('请等待扫描、筛选或当前任务完成', 4000)
             return
         self.save_note()
-        selected, results = self.selected(), self.model.rows
-        if self.view == 3 or not results:
-            self.statusBar().showMessage('请先选择可用的文件', 4000)
-            return
-        dialog = ReviewOptions(self, len(selected), len(results))
+        library = self.library
+        if remote and not self.tags:
+            if not self.confirm('AI 只能从已有标签中推荐。现在创建第一个标签？') or not self.edit_tag():
+                return
+        dialog = ReviewOptions(self,self.selected(),self.model.rows,self.rows,library.root,remote)
         try:
             if not dialog.exec_():
                 return
-            mode = dialog.mode.currentIndex()
-            rows = results if dialog.scope.currentIndex() else selected
-            send_text = dialog.text.isChecked()
-            local_text = mode < 2 and dialog.local_text.isChecked()
+            rows = dialog.rows
+            if remote:
+                scope = dialog.scope_name()
+                if dialog.untagged.isChecked():
+                    scope += ' · 仅未贴标签'
+                send_text = dialog.text.isChecked()
+                batch, concurrent = dialog.batch.value(),dialog.concurrent.value()
+            else:
+                mode = dialog.mode.currentIndex()
+                local_text = mode < 2 and dialog.local_text.isChecked()
         finally:
             dialog.deleteLater()
-        tags = self.tags
-        if mode != 3:
-            database = self.library.database if local_text else None
+        tags = self.tags.copy()
+        if not remote:
+            database = library.database if local_text else None
             self.run_tool('本机推荐', lambda stop: automatic_review(rows, tags, mode != 2, mode != 1, stop, database),
                           self.review_batch)
             return
-        if not tags:
-            self.statusBar().showMessage('请先创建几个供模型选择的标签', 5000)
+        def credentials():
+            return (self.settings.value('ai/gateway', DEFAULT_NEW_API),
+                    self.settings.value('ai/gateway_model', ''),self.api_keys['gateway'])
+        if not all(credentials()) and not self.ai_settings():
             return
-        address = self.settings.value('ai/gateway', DEFAULT_NEW_API)
-        model = self.settings.value('ai/gateway_model', '')
-        token = self.api_keys['gateway']
-        if not model or not address or not token:
-            self.ai_settings()
+        address,model,token = credentials()
+        if not all((address,model,token)):
+            Ui.QMessageBox.information(self,'AI 推荐标签','请在模型设置中填写 New API 基址、密钥和模型。')
             return
-        rows = [row.copy() for row in selected]
-        scope = '文件名和最多 80 个候选标签名'
+        fields = '文件名和每个文件最多 80 个候选标签名'
         if send_text:
-            scope += '、备注前 1200 字和已索引正文前 2400 字'
-        if not self.confirm('向 %s 的 %s 发送选中的 %d 个文件的%s？每个文件最多请求一次，'
-                            '网关可能转发到上游。' % (address, model, len(rows), scope)):
+            fields += '、备注前 1200 字和已索引正文前 2400 字'
+        if not self.confirm('%s · %d 个文件\n每次最多 %d 个文件，并发 %d，预计约 %d 次请求。'
+                            '内容较长时会拆分，无候选的文件会跳过。\n\n向 %s 的 %s 发送%s？'
+                            '网关可能转发给上游并产生费用。\n建议需勾选确认后才会写入。' %
+                            (scope,len(rows),batch,concurrent,(len(rows)+batch-1)//batch,address,model,fields)):
             return
-        database = self.library.database
-        self.run_tool('批量 AI 建议', lambda stop: remote_review(
-            rows, tags, database, address, model, token, send_text, stop, self.progress.emit), self.review_batch)
+        if self.library is not library or self.tags != tags or self.worker or self.tool_job.current:
+            self.statusBar().showMessage('资料库状态已改变，请重新选择范围',5000)
+            return
+        self.suggest_timer.stop()
+        self.suggestions.cancel()
+        self.ai_button.hide()
+        # Later edits must not change what this confirmation allowed us to send.
+        rows = [row.copy() for row in rows]
+        halt = self.ai_stop = Event()
+        self.stop_recommend.setEnabled(True)
+        self.stop_recommend.show()
+        self.statusBar().showMessage('正在准备 AI 推荐…')
+
+        def work(stop):
+            return remote_review(rows, tags, library.database, address, model, token, send_text,
+                                 lambda: stop() or halt.is_set(), self.progress.emit, batch, concurrent)
+
+        def finish(review,error):
+            self.ai_stop = None
+            self.stop_recommend.hide()
+            if error:
+                self.statusBar().showMessage('AI 推荐失败 · '+error,9000)
+            elif self.library is library:
+                self.review_batch(review)
+
+        self.tool_job.submit(work,finish)
 
     def review_batch(self, review):
         if not review.changes and not review.warnings and not review.rule:
@@ -1660,7 +1713,7 @@ class Window(Ui.QMainWindow):
 
     def suggest(self):
         row = self.note_row
-        if not row or self.auto_root!=self.library.root or self.closing:
+        if not row or self.auto_root!=self.library.root or self.closing or self.ai_stop is not None:
             return
         self.save_note()
         snapshot,tags,db = row.copy(),self.tags.copy(),self.library.database
@@ -1821,8 +1874,10 @@ class Window(Ui.QMainWindow):
                     self.settings.setValue('ai/'+key,value)
             break
         self.discovery.cancel()
+        saved = dialog.result() == Ui.QDialog.Accepted
         dialog.deleteLater()
         self.details()
+        return saved
 
     def help(self):
         return self.open_help()
@@ -1848,14 +1903,17 @@ class Window(Ui.QMainWindow):
         dialog.setInformativeText(
             '1. 先在左侧标签旁点 +，创建「会议纪要」「发票」等已有标签。\n'
             '2. 填写 New API 基址和本次密钥，点刷新模型，选择聊天模型并保存。\n'
-            '3. 选中一份文件，右键选择「批量推荐标签…」。\n'
-            '4. 来源切换为「New API · 仅选中文件」，先不要勾选发送正文，生成预览。\n'
+            '3. 选中一份文件，右键点「AI 推荐标签…」。也可以从更多菜单进入。\n'
+            '4. 首次建议保留「选中文件」，不勾选发送正文，点「下一步」核对范围和请求数。\n'
             '5. 确认发送后，勾选想要的建议，点应用勾选项。AI 不会自动写入，必须由你确认。')
-        setup = dialog.addButton('打开模型设置', Ui.QMessageBox.AcceptRole)
+        start = dialog.addButton('AI 推荐标签', Ui.QMessageBox.AcceptRole)
+        setup = dialog.addButton('打开模型设置', Ui.QMessageBox.ActionRole)
         guide = dialog.addButton('打开完整教程', Ui.QMessageBox.HelpRole)
         dialog.addButton('关闭', Ui.QMessageBox.RejectRole)
         dialog.exec_()
-        if dialog.clickedButton() is setup:
+        if dialog.clickedButton() is start:
+            self.ai_recommend()
+        elif dialog.clickedButton() is setup:
             self.ai_settings()
         elif dialog.clickedButton() is guide:
             self.open_help('AI 快速开始')
@@ -2075,7 +2133,7 @@ class Window(Ui.QMainWindow):
         grid.toggled.connect(self.listing.grid)
         idle = not self.worker and not self.tool_job.current
         menu.addAction(icon('refresh-cw'),'刷新子目录…', self.refresh_folder).setEnabled(idle)
-        menu.addAction('批量推荐标签…', self.batch_suggest).setEnabled(idle and bool(self.model.rows) and self.view != 3)
+        self.recommend_actions(menu)
         menu.addAction('文件名规则…',self.manage_rules).setEnabled(idle and bool(self.tags))
         menu.addAction('预览 Codex 目录计划…', self.import_plan).setEnabled(idle)
         body = menu.addMenu('正文检索')

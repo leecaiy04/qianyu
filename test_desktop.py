@@ -61,11 +61,11 @@ class Desktop(unittest.TestCase):
     def test_ai_quick_start_opens_guide_or_settings(self):
         from PyQt5 import QtWidgets as Ui
         from widgets import HelpDialog
-        with patch.object(Ui.QMessageBox,'exec_',return_value=None):
-            dialog = Ui.QMessageBox(self.window)
-            dialog.setWindowTitle('AI 快速开始')
-            dialog.deleteLater()
-        self.window.open_help('AI 快速开始')
+        def choose(dialog):
+            self.assertIn('AI 推荐标签',dialog.informativeText())
+            next(item for item in dialog.buttons() if item.text()=='打开完整教程').click()
+        with patch.object(Ui.QMessageBox,'exec_',choose):
+            self.window.ai_quick_start()
         self.app.processEvents()
         guide = self.window.findChild(HelpDialog)
         self.assertTrue(guide and guide.isVisible())
@@ -140,20 +140,77 @@ class Desktop(unittest.TestCase):
         self.assertFalse((root/'.qianyu').exists())
 
     def test_batch_controls(self):
+        from PyQt5 import QtWidgets as Ui
         from review_ui import ReviewOptions
-        for selection in (0, 1, 21):
-            dialog = ReviewOptions(self.window, selection, 42)
-            self.assertEqual(dialog.scope.currentIndex(), 0 if selection else 1)
-            self.assertFalse(dialog.local_text.isChecked())
-            dialog.local_text.setChecked(True)
-            dialog.mode.setCurrentIndex(3)
-            self.assertEqual(dialog.start.isEnabled(), selection == 1)
-            self.assertTrue(dialog.local_text.isHidden())
-            self.assertFalse(dialog.text.isChecked())
-            self.assertFalse(dialog.scope.isEnabled())
-            dialog.mode.setCurrentIndex(2)
+        root = self.home/'测试'
+        (root/'甲'/'乙').mkdir(parents=True)
+        rows = [dict(path='甲/乙/%d'%i,missing=False,tags=[]) for i in range(25)]
+        rows.extend([dict(path='甲/直接文件',missing=False,tags=[1]),
+                     dict(path='甲二/其他',missing=False,tags=[]),dict(path='甲/失联',missing=True,tags=[])])
+        for selection in (0,1,21):
+            dialog = ReviewOptions(self.window,rows[:selection],rows[:22],rows,root,True)
+            self.assertEqual(dialog.scope.currentIndex(),0 if selection else 1)
             self.assertTrue(dialog.start.isEnabled())
+            self.assertFalse(dialog.text.isChecked())
+            self.assertEqual((dialog.batch.value(),dialog.concurrent.value()),(10,1))
+            self.assertEqual(len(dialog.rows),selection or 22)
+            dialog.scope.setCurrentIndex(2)
+            self.assertFalse(dialog.start.isEnabled())
+            with patch.object(Ui.QFileDialog,'getExistingDirectory',return_value=str(root/'甲')):
+                dialog.browse.click()
+            self.assertEqual(len(dialog.rows),26)
+            dialog.untagged.setChecked(True)
+            self.assertEqual(len(dialog.rows),25)
+            self.assertIn('3 次请求',dialog.hint.text())
+            dialog.batch.setValue(5)
+            self.assertIn('5 次请求',dialog.hint.text())
+            dialog.scope.setCurrentIndex(3)
+            self.assertEqual(len(dialog.rows),26)
             dialog.close()
+        dialog = ReviewOptions(self.window,[],rows,rows,root)
+        self.assertFalse(dialog.local_text.isChecked())
+        dialog.mode.setCurrentIndex(2)
+        self.assertTrue(dialog.local_text.isHidden())
+        dialog.close()
+
+    def test_ai_menu_and_confirmation(self):
+        from PyQt5 import QtWidgets as Ui
+        from review_ui import ReviewOptions
+        w = self.window
+        root = self.home/'资料库'
+        root.mkdir()
+        for i in range(25):
+            (root/('%d.txt'%i)).touch()
+        w.load(root)
+        self.settle()
+        w.library.save_tag('会议')
+        w.rebuild()
+        self.settle()
+        w.listing.setCurrentIndex(w.model.index(0,0))
+        menu = Ui.QMenu(w)
+        w.recommend_actions(menu,w.selected())
+        self.assertEqual([a.text() for a in menu.actions()],['AI 推荐标签…','本机推荐标签…'])
+        def setup():
+            w.api_keys['gateway'] = 'sample'
+            w.settings.setValue('ai/gateway_model','demo')
+            return True
+        def inspect(dialog):
+            self.assertEqual(len(dialog.rows),1)
+            dialog.scope.setCurrentIndex(3)
+            return 1
+        with patch.object(ReviewOptions,'exec_',inspect),patch.object(w,'ai_settings',side_effect=setup), \
+                patch.object(w,'confirm',return_value=False) as confirm,patch('main.remote_review') as request:
+            menu.actions()[0].trigger()
+            self.assertIn('整个资料库 · 25 个文件',confirm.call_args[0][0])
+            request.assert_not_called()
+            confirm.return_value = True
+            with patch.object(w,'review_batch') as preview:
+                menu.actions()[0].trigger()
+                self.settle()
+                self.assertEqual(len(request.call_args[0][0]),25)
+                self.assertEqual(request.call_args[0][-2:],(10,1))
+                preview.assert_called_once()
+                self.assertTrue(w.stop_recommend.isHidden())
 
     def test_rule_dialog_and_retract(self):
         from PyQt5 import QtWidgets as Ui
