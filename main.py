@@ -1825,13 +1825,41 @@ class Window(Ui.QMainWindow):
         self.details()
 
     def help(self):
+        return self.open_help()
+
+    def open_help(self, query=''):
         dialog = self.findChild(HelpDialog)
         if dialog is None:
             dialog = HelpDialog(self)
             dialog.setAttribute(Qt.WA_DeleteOnClose)
+        if query:
+            dialog.search.setText(query)
         dialog.show()
         dialog.raise_()
         dialog.activateWindow()
+        return dialog
+
+    def ai_quick_start(self):
+        dialog = Ui.QMessageBox(self)
+        dialog.setWindowTitle('AI 快速开始')
+        dialog.setIcon(Ui.QMessageBox.Information)
+        dialog.setTextFormat(Qt.PlainText)
+        dialog.setText('第一次使用 AI，只需要配置 New API。MCP 是给 AI 调用外部工具的可选功能。')
+        dialog.setInformativeText(
+            '1. 先在左侧标签旁点 +，创建「会议纪要」「发票」等已有标签。\n'
+            '2. 填写 New API 基址和本次密钥，点刷新模型，选择聊天模型并保存。\n'
+            '3. 选中一份文件，右键选择「批量推荐标签…」。\n'
+            '4. 来源切换为「New API · 仅选中文件」，先不要勾选发送正文，生成预览。\n'
+            '5. 确认发送后，勾选想要的建议，点应用勾选项。AI 不会自动写入，必须由你确认。')
+        setup = dialog.addButton('打开模型设置', Ui.QMessageBox.AcceptRole)
+        guide = dialog.addButton('打开完整教程', Ui.QMessageBox.HelpRole)
+        dialog.addButton('关闭', Ui.QMessageBox.RejectRole)
+        dialog.exec_()
+        if dialog.clickedButton() is setup:
+            self.ai_settings()
+        elif dialog.clickedButton() is guide:
+            self.open_help('AI 快速开始')
+        dialog.deleteLater()
 
     def analyze(self, row, remote=False):
         scope = '当前文档前 2400 字及最多 80 个标签名'
@@ -2062,6 +2090,7 @@ class Window(Ui.QMainWindow):
         body.addAction('清空正文索引…', self.clear_text).setEnabled(idle)
         menu.addAction('查找重复文件', self.find_duplicates).setEnabled(idle)
         menu.addAction('本机 AI 自然语言搜索…', self.natural_search).setEnabled(idle)
+        menu.addAction('AI 快速开始…', self.ai_quick_start)
         menu.addAction('模型与 MCP 设置…', self.ai_settings).setEnabled(idle)
         menu.addAction('帮助与使用教程…', self.help)
         menu.addAction('调用 MCP 工具…', self.mcp_tools).setEnabled(idle)

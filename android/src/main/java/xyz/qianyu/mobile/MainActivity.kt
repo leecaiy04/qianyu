@@ -606,6 +606,19 @@ class MainActivity : Activity() {
     private val modelWorker=Executors.newSingleThreadExecutor()
     private var modelCall: okhttp3.Call?=null
 
+    private fun aiQuickStart() {
+        AlertDialog.Builder(this).setTitle("AI 快速开始")
+            .setMessage("第一次使用只需要配置 New API，MCP 可以暂时留空。\n\n"
+                + "1. 先建立 2 至 5 个已有标签，例如「会议纪要」「发票」。\n"
+                + "2. 填写可信的 New API 基址和本次密钥，刷新并选择聊天模型。\n"
+                + "3. 回到文件列表，轻点一份练习文件，点「AI 推荐」。\n"
+                + "4. 确认发送，勾选建议，点「添加」，最后点「保存」。\n\n"
+                + "AI 只从已有标签中选择，不会自动创建标签。")
+            .setPositiveButton("配置 New API") { _,_ -> apiSettings() }
+            .setNeutralButton("查看教程") { _,_ -> tutorial() }
+            .setNegativeButton("关闭",null).show()
+    }
+
     private fun apiSettings() {
         val form=form()
         val base=field(form,"New API 基址",prefs.getString("apiBase",defaultGateway).orEmpty())
@@ -742,7 +755,8 @@ class MainActivity : Activity() {
             return
         }
         val saved=prefs.getString("cloud",null)
-        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态","New API 设置","Nextcloud 自动同步")
+        val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态",
+            "AI 快速开始","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         options.add("帮助与使用教程")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
@@ -764,8 +778,10 @@ class MainActivity : Activity() {
                         message(if (checked) "已启用后台扫描" else "已关闭后台扫描")
                     }.setPositiveButton("完成",null).show()
             } else if (index==4) {
-                apiSettings()
+                aiQuickStart()
             } else if (index==5) {
+                apiSettings()
+            } else if (index==6) {
                 val active=prefs.getString("autoAccount",null)
                 val fields=form()
                 val client=cloud?.takeIf { it.account==account && saved==account }

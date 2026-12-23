@@ -58,6 +58,21 @@ class Desktop(unittest.TestCase):
         self.assertFalse(dialog.topics.count())
         dialog.close()
 
+    def test_ai_quick_start_opens_guide_or_settings(self):
+        from PyQt5 import QtWidgets as Ui
+        from widgets import HelpDialog
+        with patch.object(Ui.QMessageBox,'exec_',return_value=None):
+            dialog = Ui.QMessageBox(self.window)
+            dialog.setWindowTitle('AI 快速开始')
+            dialog.deleteLater()
+        self.window.open_help('AI 快速开始')
+        self.app.processEvents()
+        guide = self.window.findChild(HelpDialog)
+        self.assertTrue(guide and guide.isVisible())
+        self.assertEqual(guide.topics.count(),1)
+        self.assertIn('第一次使用只配置 New API',guide.browser.toPlainText())
+        guide.close()
+
     def test_scoped_refresh_and_full_rescan(self):
         from PyQt5 import QtWidgets as Ui
         root = self.home / '测试目录'
