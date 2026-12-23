@@ -34,12 +34,14 @@ def build():
             "--hidden-import", "PyQt5.QtSvg",
             "--add-data", f"{ROOT / 'icons'}:icons",
             "--add-data", f"{ROOT / 'qianyu.svg'}:.",
+            "--add-data", f"{ROOT / 'HELP.md'}:.",
             str(ROOT / "main.py"),
         )
         package = temporary / "package"
         docs = package / "usr/share/doc/qianyu"
         docs.mkdir(parents=True)
         shutil.copy2(ROOT / "UOS.md", docs)
+        shutil.copy2(ROOT / "HELP.md", docs)
         shutil.copytree(temporary / "dist/qianyu", package / "usr/lib/qianyu", symlinks=True)
         launcher = package / "usr/bin/qianyu"
         launcher.parent.mkdir(parents=True)

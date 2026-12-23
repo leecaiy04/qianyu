@@ -43,7 +43,8 @@ def build():
             '--name', name, '--icon', str(icon), '--distpath', str(output),
             '--specpath', temp, '--workpath', str(Path(temp) / 'work'),
             '--add-data', str(ROOT / 'icons') + ':icons',
-            '--add-data', str(ROOT / 'qianyu.svg') + ':.', str(ROOT / 'main.py'),
+            '--add-data', str(ROOT / 'qianyu.svg') + ':.',
+            '--add-data', str(ROOT / 'HELP.md') + ':.', str(ROOT / 'main.py'),
         ], check=True)
     executable = output / (name + '.exe')
     digest = hashlib.sha256(executable.read_bytes()).hexdigest()

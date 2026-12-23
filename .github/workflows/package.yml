@@ -34,7 +34,7 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"
           test -x "$RUNNER_TEMP/package/usr/bin/qianyu"
           python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui}.py
-          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui}.py
+          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui}.py qianyu/HELP.md
           cd dist
           sha256sum *.deb *.tar.gz > SHA256SUMS
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

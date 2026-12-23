@@ -25,6 +25,7 @@ from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, T
 
 
 VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件','最近打开']
+DEFAULT_NEW_API = 'https://newapi.222869.xyz:45443/v1'
 
 
 def needs_confirmation(path):
@@ -1443,7 +1444,7 @@ class Window(Ui.QMainWindow):
             return
         self.save_note()
         snapshot,tags,db = row.copy(),self.tags.copy(),self.library.database
-        address = self.settings.value('ai/gateway','')
+        address = self.settings.value('ai/gateway',DEFAULT_NEW_API)
         model = self.settings.value('ai/gateway_model','')
         token = self.api_keys['gateway']
         self.ai_button.setText('AI 正在推荐…')
@@ -1547,7 +1548,8 @@ class Window(Ui.QMainWindow):
                 field.setText(self.api_keys[service])
                 fields[service].textChanged.connect(field.clear)
             else:
-                field.setText(self.settings.value('ai/'+key,''))
+                default = DEFAULT_NEW_API if key == 'gateway' else ''
+                field.setText(self.settings.value('ai/'+key,default))
             fields[key] = field
             if key=='gateway_model':
                 refresh = Ui.QPushButton('刷新模型')
@@ -1605,10 +1607,30 @@ class Window(Ui.QMainWindow):
         dialog.deleteLater()
         self.details()
 
+    def help(self):
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('签屿使用教程')
+        layout = Ui.QVBoxLayout(dialog)
+        browser = Ui.QTextBrowser()
+        browser.setOpenExternalLinks(True)
+        path = BASE / 'HELP.md'
+        try:
+            browser.setPlainText(path.read_text(encoding='utf8'))
+        except OSError as error:
+            browser.setPlainText('暂时无法读取帮助文档：%s' % error)
+        layout.addWidget(browser)
+        close = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Close)
+        close.rejected.connect(dialog.reject)
+        close.accepted.connect(dialog.accept)
+        layout.addWidget(close)
+        dialog.resize(760, 640)
+        dialog.exec_()
+        dialog.deleteLater()
+
     def analyze(self, row, remote=False):
         scope = '当前文档前 2400 字及最多 80 个标签名'
         if remote:
-            address = self.settings.value('ai/gateway','')
+            address = self.settings.value('ai/gateway',DEFAULT_NEW_API)
             model = self.settings.value('ai/gateway_model','')
             token = self.api_keys['gateway']
             if not address or not model:
@@ -1830,6 +1852,7 @@ class Window(Ui.QMainWindow):
         menu.addAction('查找重复文件', self.find_duplicates).setEnabled(idle)
         menu.addAction('本机 AI 自然语言搜索…', self.natural_search).setEnabled(idle)
         menu.addAction('模型与 MCP 设置…', self.ai_settings).setEnabled(idle)
+        menu.addAction('帮助与使用教程…', self.help)
         menu.addAction('调用 MCP 工具…', self.mcp_tools).setEnabled(idle)
         if self.tool_job.current:
             menu.addAction('停止后台任务', self.stop_tool)
