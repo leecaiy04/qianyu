@@ -180,9 +180,8 @@ jobs:
           persist-credentials: false
       - name: Build with glibc 2.28
         run: |
-          docker run --rm -v "$PWD:/src" -w /src quay.io/pypa/manylinux_2_28_x86_64 bash -ec '
-            export PATH=/opt/python/cp311-cp311/bin:$PATH
-            pip install --only-binary=:all: -r packaging/windows-requirements.txt PyQt5-Qt5==5.15.17
+          docker run --rm -v "$PWD:/src" -w /src python:3.9-buster bash -ec '
+            pip install --only-binary=:all: PyInstaller==6.22.3 PyQt5==5.15.11 cryptography==46.0.5
             python packaging/linux_standalone.py
           '
       - name: Build and verify standalone UOS package
