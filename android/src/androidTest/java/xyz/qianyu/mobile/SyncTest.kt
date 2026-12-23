@@ -18,6 +18,54 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun modelListAndHelp() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val help=context.assets.open("help.txt").bufferedReader().use { it.readText() }
+        check("New API" in help && ".qianyu/sync" in help)
+        val mock=OkHttpClient.Builder().addInterceptor {
+            val request=it.request()
+            check(request.url.encodedPath=="/gateway/v1/models" && request.method=="GET")
+            check(request.header("Authorization")=="Bearer test")
+            val body="""{"data":[{"id":" b "},{"id":"A"},{"id":"b"},{"id":2},{"id":""}]}"""
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body(body.toResponseBody()).build()
+        }
+        for (suffix in listOf("","/","/v1","/v1/")) {
+            check(readModels(modelRequest("https://example.invalid/gateway$suffix","test",mock))==listOf("A","b"))
+        }
+        val denied=OkHttpClient.Builder().addInterceptor {
+            Response.Builder().request(it.request()).protocol(Protocol.HTTP_1_1).code(403).message("denied")
+                .body("{}".toResponseBody()).build()
+        }
+        check(runCatching { readModels(modelRequest(defaultGateway,"invalid",denied)) }.isFailure)
+        for (url in listOf("http://example.invalid","https://user:pw@example.invalid","https://example.invalid?key=x")) {
+            check(runCatching { modelRequest(url,"test") }.isFailure)
+        }
+    }
+
+    @Test fun businessDates() {
+        val leap=checkNotNull(TagPeriod.parse("2024年2月29日"))
+        check(leap.matches(Label("29","时间/2024/02")))
+        check(!leap.matches(Label("2024-02")))
+        check(leap.matches(Label("2024-02-28至2024-03-01")))
+        check(TagPeriod.parse("2023-02-29")==null && TagPeriod.parse("2026-02至2025")==null)
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("dates.db")
+        Library(context,"dates").use { db ->
+            val entry=Entry("a.txt")
+            db.index(sequenceOf(entry,Entry("旧/不应匹配.txt"))+(0..103).asSequence().map { Entry("年报/$it.txt") },true)
+            db.setFolder("年报",setOf("2024-03-01至2024-05-01"))
+            db.setFolder("旧",setOf("2024"))
+            db.edit(entry,setOf("2024-02-29","汇总"),"",true)
+            check(db.search("tag:汇总",true,0,period=leap).single().path==entry.path)
+            val march=checkNotNull(TagPeriod.parse("2024-03"))
+            check(db.search("",false,0,period=march).size==101)
+            check(db.search("",false,100,period=march).size==4)
+            check(db.search("",false,0,"未贴标",period=march).isEmpty())
+            check(db.search("",false,0,period=checkNotNull(TagPeriod.parse("2025"))).isEmpty())
+        }
+    }
+
     @Test fun protectedSync() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val client=Cloud("https://example.invalid","test","docs",defaultJournal("docs"),"test")

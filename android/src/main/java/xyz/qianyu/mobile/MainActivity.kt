@@ -32,6 +32,8 @@ class MainActivity : Activity() {
     private var label: String?=null
     private var directory=""
     private var directoryAccount=""
+    private var periodText=""
+    private lateinit var periodButton: ImageButton
     private var catalog=emptyMap<String,Label>()
     private val labels get()=catalog.keys
     private var destination: String? = null
@@ -63,6 +65,8 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         account=state?.getString("account") ?: prefs.getString("active","local")!!
+        directoryAccount=account
+        periodText=state?.getString("period").orEmpty()
         destination=state?.getString("destination")
         val layout=column()
         layout.setOnApplyWindowInsetsListener { view,insets ->
@@ -124,7 +128,12 @@ class MainActivity : Activity() {
         val shortcuts=row()
         for (option in listOf("全部","未贴标","有备注")) shortcuts.flex(Button(this).apply {
             text=option
-            setOnClickListener { if (!busy) selectFilter(if (option=="全部") "" else option) }
+            setOnClickListener {
+                if (!busy) {
+                    if (option=="全部") periodText=""
+                    selectFilter(if (option=="全部") "" else option)
+                }
+            }
         })
         filterButton=Button(this).apply {
             text="标签"
@@ -137,6 +146,8 @@ class MainActivity : Activity() {
             }
         }
         shortcuts.flex(filterButton)
+        periodButton=tool(android.R.drawable.ic_menu_today,"时间标签") { choosePeriod() }
+        shortcuts.addView(periodButton)
         layout.addView(shortcuts)
         progress=ProgressBar(this,null,android.R.attr.progressBarStyleHorizontal).apply { isIndeterminate=true }
         layout.addView(progress,-1,dp(4))
@@ -302,6 +313,33 @@ class MainActivity : Activity() {
         reload.run()
     }
 
+    private fun choosePeriod() {
+        val form=form()
+        val input=field(form,"年、月、日或起止日期",periodText)
+        input.hint="2026-12 或 2026-12-01至2026-12-23"
+        val today=java.time.LocalDate.now()
+        val quick=row()
+        listOf("今年" to today.year.toString(),"本月" to java.time.YearMonth.from(today).toString(),
+               "今天" to today.toString()).forEach { (title,value) ->
+            quick.flex(Button(this).apply {
+                text=title
+                setOnClickListener { input.setText(value) }
+            })
+        }
+        form.addView(quick)
+        val box=dialog("时间标签", form).setPositiveButton("筛选",null)
+            .setNeutralButton("清除") { _,_ -> periodText=""; reload.run() }.show()
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val value=input.text.toString().trim()
+            if (TagPeriod.parse(value)==null) input.error="日期无效或起止顺序有误"
+            else {
+                periodText=value
+                box.dismiss()
+                reload.run()
+            }
+        }
+    }
+
     private fun scan(task: ScanTask) {
         if (scanning) return
         try { ScanService.start(this,task) } catch (failure: Exception) {
@@ -348,7 +386,11 @@ class MainActivity : Activity() {
         val offset=page*100
         val selected=account
         val selectedFilter=filter
-        if (directoryAccount!=selected) { directoryAccount=selected; directory="" }
+        if (directoryAccount!=selected) { directoryAccount=selected; directory=""; periodText="" }
+        val period=TagPeriod.parse(periodText)
+        periodButton.contentDescription=if (period==null) "时间标签" else "时间标签 · $periodText"
+        periodButton.tooltipText=periodButton.contentDescription
+        if (period!=null) periodButton.setColorFilter(0xff007d70.toInt()) else periodButton.clearColorFilter()
         val scope=directory
         val tag=label
         filterButton.text=tag?.let { "#$it" } ?: "标签"
@@ -370,7 +412,7 @@ class MainActivity : Activity() {
                     pending=library.pending()
                     folders=library.folders()
                     available=library.catalog().associateBy { it.name }
-                    library.search(query,starred,offset,selectedFilter,tag,scope)
+                    library.search(query,starred,offset,selectedFilter,tag,scope,period,available.values,folders)
                 }
             }
             runOnUiThread {
@@ -389,7 +431,7 @@ class MainActivity : Activity() {
                 list.setSelection(0)
                 previous.isEnabled=page>0
                 next.isEnabled=rows.size>100
-                if (!scanning) status.text=listOf(source,scope.substringAfterLast('/'),selectedFilter,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
+                if (!scanning) status.text=listOf(source,scope.substringAfterLast('/'),selectedFilter,periodText,tag?.let { "#$it" }.orEmpty(),"第 ${page+1} 页",
                     if (pending>0) "$pending 批待同步" else "").filter { it.isNotBlank() }.joinToString(" · ")
             }
         }
@@ -561,30 +603,98 @@ class MainActivity : Activity() {
     }
 
     private var apiKey=""
+    private val modelWorker=Executors.newSingleThreadExecutor()
+    private var modelCall: okhttp3.Call?=null
+
     private fun apiSettings() {
         val form=form()
-        val base=field(form,"New API 基址（HTTPS，含 /v1）",prefs.getString("apiBase","").orEmpty())
-        val model=field(form,"模型名称",prefs.getString("apiModel","").orEmpty())
-        val secret=field(form,"密钥（仅本次会话）").apply {
+        val base=field(form,"New API 基址",prefs.getString("apiBase",defaultGateway).orEmpty())
+        val secret=field(form,"密钥（仅本次会话）",apiKey).apply {
             inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             isSaveEnabled=false
+            importantForAutofill=View.IMPORTANT_FOR_AUTOFILL_NO
         }
-        dialog("模型设置",form).setPositiveButton("保存") { _,_ ->
+        val model=field(form,"模型名称",prefs.getString("apiModel","").orEmpty())
+        val actions=row()
+        val refresh=Button(this).apply { text="刷新模型" }
+        val choose=Button(this).apply { text="选择模型"; isEnabled=false }
+        actions.flex(refresh)
+        actions.flex(choose)
+        form.addView(actions)
+        val feedback=TextView(this)
+        form.addView(feedback)
+        val box=dialog("模型设置",form).setPositiveButton("保存",null).show()
+        var names=emptyList<String>()
+        fun cancelLoading() {
+            modelCall?.cancel()
+            modelCall=null
+            feedback.text=""
+            names=emptyList()
+            choose.isEnabled=false
+        }
+        val load=Runnable {
+            cancelLoading()
+            val call=runCatching { modelRequest(base.text.toString(),secret.text.toString().trim()) }.getOrNull()
+            if (call==null) {
+                feedback.text="请核对 HTTPS 基址和密钥"
+            } else {
+                feedback.text="正在获取模型…"
+                modelCall=call
+                modelWorker.execute {
+                    val result=runCatching { readModels(call) }
+                    runOnUiThread {
+                        if (isDestroyed || !box.isShowing || modelCall!==call) return@runOnUiThread
+                        modelCall=null
+                        names=result.getOrDefault(emptyList())
+                        choose.isEnabled=names.isNotEmpty()
+                        feedback.text=if (names.isEmpty()) "未能获取模型，可检查密钥或手填名称"
+                                      else "可用模型 · ${names.size}"
+                        if (names.size==1 && model.text.isBlank()) model.setText(names.first())
+                    }
+                }
+            }
+        }
+        fun watch(field: EditText, changed: ()->Unit) {
+            field.addTextChangedListener(object: android.text.TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: android.text.Editable?) {
+                    refresh.removeCallbacks(load)
+                    cancelLoading()
+                    changed()
+                }
+            })
+        }
+        watch(base) { secret.text.clear(); model.text.clear() }
+        watch(secret) {
+            if (secret.text.isNotBlank() && base.text.isNotBlank()) refresh.postDelayed(load,750)
+        }
+        refresh.setOnClickListener { refresh.removeCallbacks(load); load.run() }
+        choose.setOnClickListener {
+            AlertDialog.Builder(this).setTitle("选择模型").setItems(names.toTypedArray()) { _, i ->
+                model.setText(names[i])
+            }.show()
+        }
+        box.setOnDismissListener { refresh.removeCallbacks(load); cancelLoading() }
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
             val url=base.text.toString().trim()
-            if (url.isNotEmpty() && (!url.startsWith("https://") || url.any { it in "@?#" })) {
-                message("请使用不含凭据和参数的 HTTPS 地址")
+            if (url.isNotEmpty() && runCatching { apiUrl(url) }.isFailure) {
+                base.error="请使用不含凭据和参数的 HTTPS 地址"
+            } else if (url.isEmpty() && secret.text.isNotBlank()) {
+                base.error="请填写基址"
             } else {
                 apiKey=secret.text.toString().trim()
                 prefs.edit().putString("apiBase",url).putString("apiModel",model.text.toString().trim()).apply()
+                box.dismiss()
             }
-        }.show()
+        }
     }
 
     private fun recommend(entry: Entry,tags: EditText,note: String,remote: Boolean) {
         val key=apiKey
-        if (remote && key.isBlank()) return apiSettings()
-        val base=prefs.getString("apiBase","").orEmpty()
+        val base=prefs.getString("apiBase",defaultGateway).orEmpty()
         val model=prefs.getString("apiModel","").orEmpty()
+        if (remote && (key.isBlank() || base.isBlank() || model.isBlank())) return apiSettings()
         val skip=tags.text.lines().map { it.trim() }.toSet()+entry.inherited
         val labels=catalog.values
         fun request() {
@@ -613,13 +723,30 @@ class MainActivity : Activity() {
             .setPositiveButton("发送") { _,_ -> request() }.setNegativeButton("取消",null).show()
     }
 
+    private fun tutorial() {
+        val text=TextView(this).apply {
+            setPadding(dp(22),dp(12),dp(22),dp(16))
+            textSize=16f
+            setLineSpacing(dp(4).toFloat(),1f)
+            setTextIsSelectable(true)
+            text=assets.open("help.txt").bufferedReader().use { it.readText() }
+        }
+        AlertDialog.Builder(this).setTitle("签屿使用教程").setView(ScrollView(this).apply { addView(text) })
+            .setPositiveButton("关闭",null).show()
+    }
+
     private fun settings() {
-        if (scanning) return message("后台扫描中，可切换到其他应用")
+        if (scanning) {
+            AlertDialog.Builder(this).setTitle("后台扫描中").setMessage("可切换到其他应用")
+                .setPositiveButton("使用教程") { _,_ -> tutorial() }.setNegativeButton("关闭",null).show()
+            return
+        }
         val saved=prefs.getString("cloud",null)
         val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
+        options.add("帮助与使用教程")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
-            if (index==1) connect() else if (index==2) {
+            if (index==options.lastIndex) tutorial() else if (index==1) connect() else if (index==2) {
                 val paths=rules.keys.toList()
                 if (paths.isEmpty()) message("当前资料库没有目录标签") else {
                     AlertDialog.Builder(this).setTitle("目录标签").setItems(paths.map { folderLabel(it) }.toTypedArray()) { _,position ->
@@ -907,6 +1034,12 @@ class MainActivity : Activity() {
             }
         })
         fields.addView(actions)
+        val dates=(entry.tags+entry.inherited).mapNotNull { name ->
+            (catalog[name] ?: Label(name)).timeField()?.let { span ->
+                if (span.start==span.end) span.start.toString() else "${span.start} 至 ${span.end}"
+            }
+        }.distinct()
+        if (dates.isNotEmpty()) fields.addView(TextView(this).apply { text="时间 · "+dates.joinToString("、") })
         if (entry.inherited.isNotEmpty()) fields.addView(TextView(this).apply {
             text="继承：" + entry.inherited.joinToString("、")
         })
@@ -1005,6 +1138,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(state: Bundle) {
+        state.putString("period",periodText)
         state.putString("account",account); state.putString("destination",destination)
         super.onSaveInstanceState(state)
     }
@@ -1021,6 +1155,8 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         search.removeCallbacks(reload)
+        modelCall?.cancel()
+        modelWorker.shutdownNow()
         worker.shutdownNow()
         super.onDestroy()
     }

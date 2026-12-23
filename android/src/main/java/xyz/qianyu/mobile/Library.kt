@@ -235,7 +235,9 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
-    fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null, directory: String=""): List<Entry> {
+    fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null, directory: String="",
+               period: TagPeriod?=null, cachedLabels: Collection<Label>?=null,
+               cachedRules: Map<String,Set<String>>?=null): List<Entry> {
         val args = mutableListOf<String>()
         val where = StringBuilder("1")
         if (directory.isNotEmpty()) {
@@ -251,14 +253,26 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 $match))""")
             if (label!=null) args.addAll(listOf(label,label))
         }
-        val definitions by lazy { catalog() }
+        val definitions by lazy { cachedLabels ?: catalog() }
+        fun matchLabels(matches: List<Label>, exclude: Boolean) {
+            // Large branches can exceed Android SQLite's bind parameter limit.
+            val names=matches.joinToString(",") { android.database.DatabaseUtils.sqlEscapeString(it.name) }
+            where.append(if (exclude) " AND NOT (" else " AND (")
+            where.append("""EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL AND tag IN ($names))
+                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND tag IN ($names)))""")
+        }
+        if (period!=null) {
+            val matches=definitions.filter { period.matches(it) }
+            if (matches.isEmpty()) return emptyList()
+            matchLabels(matches,false)
+        }
         for (word in query.split(Regex("\\s+")).filter { it.isNotBlank() }.take(12)) {
             val key=word.substringBefore(':').lowercase()
             val branch=word.substringAfter(':',"").trimStart('#').trim('/').lowercase()
             if (key in listOf("tag","-tag") && branch.isNotEmpty()) {
                 val matches=definitions.filter {
                     val path=it.fullPath.lowercase()
-                    path==branch || path.startsWith(branch+"/") ||
+                    path==branch || path.startsWith(branch+"/") || it.name.lowercase()==branch ||
                         it.aliases.split(',', ';','，','；','\n').any { alias ->
                             val value=alias.trim().lowercase()
                             value==branch || value.startsWith(branch+"/")
@@ -268,11 +282,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                     if (key=="tag") return emptyList()
                     continue
                 }
-                // Large branches can exceed Android SQLite's bind parameter limit.
-                val names=matches.joinToString(",") { android.database.DatabaseUtils.sqlEscapeString(it.name) }
-                where.append(if (key=="tag") " AND (" else " AND NOT (")
-                where.append("""EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL AND tag IN ($names))
-                    OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND tag IN ($names)))""")
+                matchLabels(matches,key=="-tag")
                 continue
             }
             where.append(""" AND (instr(lower(f.path),lower(?)) OR EXISTS(SELECT 1 FROM state
@@ -297,7 +307,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 }
             }
         }
-        val rules=folders()
+        val rules=cachedRules ?: folders()
         if (rules.isEmpty()) return results
         return results.map { entry ->
             val inherited=rules.filterKeys { it.isEmpty() || entry.path.startsWith("$it/") }.values.flatten().toSet()
