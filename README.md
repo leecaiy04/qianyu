@@ -1,4 +1,4 @@
-# 签屿 1.9.1
+# 签屿 1.9.2
 
 在桌面端「… → 批量推荐标签」预览文件名、目录、备注或文件名日期匹配的标签。也可选中最多 20 个文件使用 New API，另行确认发送范围。所有建议默认不勾选。支持筛选后勾选、复核已选项、应用前保存恢复点和 Ctrl+Z 撤销整批新增关联。
 
@@ -51,7 +51,7 @@ Android 1.9.0-alpha16 支持时间标签筛选、模型刷新、使用教程、�
 
 ## 在 Windows 上启动
 
-从 GitHub Release 下载 `Qianyu-1.9.1-windows-x64.exe`，解压后双击运行。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.9.1-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
+从 GitHub Release 下载 `Qianyu-1.9.2-windows-x64.exe`，解压后双击运行。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.9.2-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
 
 索引在 `%LOCALAPPDATA%\Qianyu`，不会跟随 EXE 移动。跨系统迁移时在旧库导出 JSON，复制原文件并保持目录结构不变，在新系统打开库扫描后合并 JSON。路径使用 `/` 保存，两端文件名大小写应保持一致。两套系统不直接共享 SQLite 文件。
 
@@ -62,7 +62,7 @@ Android 1.9.0-alpha16 支持时间标签筛选、模型刷新、使用教程、�
 在安装包所在目录中执行：
 
 ```sh
-sudo apt install ./qianyu_1.9.1_all.deb
+sudo apt install ./qianyu_1.9.2_all.deb
 qianyu
 ```
 
@@ -73,7 +73,7 @@ qianyu
 依赖齐全时可免安装运行源码：
 
 ```sh
-tar -xzf qianyu-1.9.1-source.tar.gz
+tar -xzf qianyu-1.9.2-source.tar.gz
 cd qianyu
 python3 -B main.py
 ```
@@ -82,7 +82,7 @@ python3 -B main.py
 
 ## 自动打包与备份
 
-GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.9.1`）。在成功运行的 Release 或 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
+GitHub 是主仓库。推送到 `main`、推送 `v` 开头的版本标签，或在 Actions 手动运行 **Package Qianyu**，都会在 GitHub 上构建。版本号来自 `packaging/control` 的 `Version` 字段，版本标签必须与之对应（例如 `v1.9.2`）。在成功运行的 Release 或 Artifacts 区下载压缩包，解压后执行 `sha256sum -c SHA256SUMS` 核验安装包和源码包。构建产物不提交到 Git。
 
 NAS Forgejo 只备份 Git 历史，不运行打包。维护机的 `origin` 配置了 GitHub 和 Forgejo 两个推送地址，拉取仍来自 GitHub。使用 `git push origin main` 同时推送，两端独立写入，失败时请检查并重试。该配置不会随克隆复制，在 GitHub 网页或其他设备产生的提交也不会自动备份；同步到维护机后需再次推送。Actions 产物不在 NAS 备份范围内。
 
@@ -103,7 +103,8 @@ NAS Forgejo 只备份 Git 历史，不运行打包。维护机的 `origin` 配�
 - “…” → “正文检索”手动建立或更新。正文以明文保存在本机 SQLite，最多每份 10 万字符；清空索引不会安全擦除磁盘残留。刷新发现变更后需重新建立对应正文。查询时扫描本地正文，库很大时建议关闭正文搜索。支持文本和部分 DOCX、XLSX、PPTX、OpenDocument、兼容 ZIP 的 WPS/ET/DPS 与含文字层的 OFD；只提取文字，不还原版面。非纯文本文件最大 48 MB，XML 读取预算 12 MB。PDF 前 100 页需 `pdftotext`，部分旧版文档可选 `antiword` 或 `xls2csv`，不支持加密文档。
 - “查找重复文件”只对同大小的非空文件计算 SHA-256，分组展示，不自动删除；大文件或网络盘会产生读取流量。索引和查重可从“…”停止，已完成的索引批次保留，外部程序可能要等当前调用结束。
 - 右键单个文件 → 推荐标签：按名称和别名匹配文件名、目录、备注及已索引正文前 8192 字，并参考同目录的手动贴标记录（最多 1200 条）。最多显示 8 个有依据的候选，跳过已有和继承标签；勾选确认后添加，可撤销。无需模型，不联网。
-- 图片右键可用系统 `tesseract` 和 `chi_sim`、`eng` 语言包提取文字。文档右键可选本机 AI 摘要和已有标签建议，“…” 可将自然语言转换为筛选条件。AI 需自行配置可信的离线 Ollama 和本地模型。确认后仅连接 `127.0.0.1:11434`，发送所选文档前 2400 字和本机排序后的最多 80 个标签名，或此次搜索语句。请确认本机服务不会转发内容。
+- 图片右键可识别文字并确认追加到备注。「… → 正文检索 → 批量图片识字」用系统 `tesseract` 与 `chi_sim` 或 `eng` 语言包逐张建立本机明文索引，支持停止、跳过已完成项和预览标签建议。上限为每张 24 MB、3000 万像素、25 秒，只处理首页。图片文字也适用 AI 发送正文的设置。详见 [使用教程](HELP.md)。
+- 文档右键可选本机 AI 摘要和已有标签建议，“…” 可将自然语言转换为筛选条件。本机 AI 需自行配置可信的离线 Ollama 和本地模型。确认后仅连接 `127.0.0.1:11434`，发送所选文档前 2400 字和本机排序后的最多 80 个标签名，或此次搜索语句。请确认本机服务不会转发内容。
 - 可将文件夹路径作为启动参数。UOS 安装版在支持的文件管理器中可通过文件夹“打开方式”选择签屿；Windows 单文件版可在“…”添加或移除当前用户的文件夹右键入口，移动 EXE 后需重新添加。
 
 ## Nextcloud 同步

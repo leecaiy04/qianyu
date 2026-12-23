@@ -129,13 +129,52 @@ class Desktop(unittest.TestCase):
         for selection in (0, 1, 21):
             dialog = ReviewOptions(self.window, selection, 42)
             self.assertEqual(dialog.scope.currentIndex(), 0 if selection else 1)
+            self.assertFalse(dialog.local_text.isChecked())
+            dialog.local_text.setChecked(True)
             dialog.mode.setCurrentIndex(3)
             self.assertEqual(dialog.start.isEnabled(), selection == 1)
+            self.assertTrue(dialog.local_text.isHidden())
             self.assertFalse(dialog.text.isChecked())
             self.assertFalse(dialog.scope.isEnabled())
             dialog.mode.setCurrentIndex(2)
             self.assertTrue(dialog.start.isEnabled())
             dialog.close()
+
+    def test_image_scope_and_preview(self):
+        from PyQt5 import QtWidgets as Ui
+        from review_ui import ReviewDialog
+        root = self.home / '凭证'
+        root.mkdir()
+        for name in ('小票.png','扫描件.JPG','略过.txt','不支持.svg'):
+            (root/name).touch()
+        w = self.window
+        w.load(root)
+        self.settle()
+        w.library.save_tag('发票')
+        w.rebuild()
+        self.settle()
+        w.listing.setCurrentIndex(w.model.index(next(i for i,r in enumerate(w.model.rows)
+                                                      if r['name']=='小票.png'),0))
+        self.settle()
+        def choose(parent,title,label,options,*args):
+            self.assertEqual(options,['选中的图片 · 1 张','当前筛选中的图片 · 2 张'])
+            return options[0],True
+        def show_report(message):
+            self.assertIn('新识别 1 张',message.text())
+            next(b for b in message.buttons() if '预览' in b.text()).click()
+            return 0
+        with patch.object(Ui.QInputDialog,'getItem',choose),patch.object(w,'confirm',return_value=True), \
+                patch('documents.ocr_engine',return_value=('tool','chi_sim')), \
+                patch('documents.recognize',return_value='项目发票') as recognize, \
+                patch.object(Ui.QMessageBox,'exec_',show_report), \
+                patch.object(ReviewDialog,'exec_',return_value=0) as review,patch('review.new_api') as remote:
+            w.batch_ocr()
+            self.settle()
+            self.assertEqual(recognize.call_args[0][0].name,'小票.png')
+            recognize.assert_called_once()
+            review.assert_called_once()
+            remote.assert_not_called()
+        self.assertFalse(any(row['note'] or row['tags'] for row in w.library.files()))
 
     def test_local_conflict_dialog(self):
         from PyQt5 import QtWidgets as Ui

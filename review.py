@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 from typing import NamedTuple
 
@@ -87,11 +87,16 @@ def plan_review(rows, tags, plan, stop=lambda: False):
     return result
 
 
-def automatic_review(rows, tags, names=True, dates=True, stop=lambda: False):
+def automatic_review(rows, tags, names=True, dates=True, stop=lambda: False, database=None):
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro',uri=True)) if database else nullcontext() as db:
+        return local_matches(rows, tags, names, dates, stop, db)
+
+
+def local_matches(rows, tags, names, dates, stop, db):
     """Index clue words by their first character once per batch."""
     result = Review(tags)
     clues = defaultdict(list)
-    if names:
+    if names or db:
         for tag in tags.values():
             if time_field(tag):
                 continue
@@ -110,9 +115,16 @@ def automatic_review(rows, tags, names=True, dates=True, stop=lambda: False):
             for day in filename_dates(row['name']):
                 tag = dict(name=day, category='时间', color='orange', aliases='')
                 found[day] = (tag, '文件名日期')
-        if names:
+        if clues:
             folder, _, filename = row['path'].rpartition('/')
-            for text, source in ((Path(filename).stem, '文件名'), (folder, '目录'), (row['note'], '备注')):
+            sources = [(Path(filename).stem, '文件名'), (folder, '目录'), (row['note'], '备注')] if names else []
+            if db:
+                cached = db.execute('''SELECT substr(body,1,8192) FROM documents JOIN files ON id=file
+                    WHERE file=? AND path=? AND size=? AND modified=? AND missing=0''',
+                    (row['id'],row['path'],row['size'],row['modified'])).fetchone()
+                if cached:
+                    sources.append((cached[0], '图片文字' if row['kind']=='图片' else '正文'))
+            for text, source in sources:
                 text = text.casefold()
                 for first in sorted(set(text).intersection(clues)):
                     for word, tag in clues[first]:

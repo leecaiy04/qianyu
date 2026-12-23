@@ -20,7 +20,8 @@ from review import apply_review, automatic_review, load_plan, plan_review, remot
 from review_ui import ReviewDialog, ReviewOptions
 from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
-from documents import available_path, clear_documents, duplicates, extract, index_documents, recognize, search_documents
+from documents import (IMAGES, available_path, clear_documents, duplicates, extract, index_documents,
+                       index_images, recognize, search_documents)
 from extensions import local_model, publish, rank_tags, windows_menu
 from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, HelpDialog, TagEditor, TagTree, button,
                      file_size, file_symbol, icon, label, line, modified, preview)
@@ -1044,7 +1045,7 @@ class Window(Ui.QMainWindow):
                         not self.worker and not self.tool_job.current)
                 menu.addAction('推荐标签…', lambda: self.recommend(row)).setEnabled(not self.tool_job.current and not self.worker)
                 menu.addAction('提取行内标签…', lambda: self.extract_inline(row)).setEnabled(not self.tool_job.current and not self.worker)
-                if row['kind'] == '图片':
+                if row['kind'] == '图片' and Path(row['path']).suffix.lower() in IMAGES:
                     menu.addAction('识别图片文字…', lambda: self.ocr(row)).setEnabled(not self.tool_job.current and not self.worker)
                 if row['kind'] == '文档':
                     menu.addAction('本机 AI 摘要与标签…', lambda: self.analyze(row)).setEnabled(not self.tool_job.current and not self.worker)
@@ -1054,6 +1055,8 @@ class Window(Ui.QMainWindow):
         menu.addAction('贴标签', self.batch)
         menu.addAction('批量推荐标签…', self.batch_suggest).setEnabled(
             not self.worker and not self.tool_job.current and self.view != 3)
+        if self.view != 3 and any(row['kind'] == '图片' for row in self.selected()):
+            menu.addAction('批量图片识字…', self.batch_ocr).setEnabled(not self.worker and not self.tool_job.current)
         menu.addAction('切换星标', self.toggle_star)
         menu.exec_(self.listing.viewport().mapToGlobal(point))
         menu.deleteLater()
@@ -1378,8 +1381,54 @@ class Window(Ui.QMainWindow):
 
     def ocr(self, row):
         root = self.library.root
-        self.run_tool('本机识别', lambda stop: recognize(available_path(root,row)),
+        self.run_tool('本机识别', lambda stop: recognize(available_path(root,row),stop),
                       lambda text: self.review_text(row, text))
+
+    def batch_ocr(self):
+        if self.worker or self.tool_job.current or self.query_job.current or self.debounce.isActive():
+            self.statusBar().showMessage('请等待扫描、筛选或当前任务完成',4000)
+            return
+        def images(rows):
+            return [r for r in rows if not r['missing'] and r['kind']=='图片'
+                    and '.' + r['name'].rpartition('.')[2].lower() in IMAGES]
+        selected, results = images(self.selected()), images(self.model.rows)
+        if not results:
+            self.statusBar().showMessage('没有可识别的 PNG、JPEG、BMP、TIFF 或 WebP 图片',6000)
+            return
+        choices = {}
+        if selected:
+            choices['选中的图片 · %d 张' % len(selected)] = selected
+        choices['当前筛选中的图片 · %d 张' % len(results)] = results
+        scope, accepted = Ui.QInputDialog.getItem(self,'批量图片识字','识别范围',list(choices),0,False)
+        if not accepted:
+            return
+        rows = choices[scope]
+        root, database = self.library.root, self.library.database
+        if not self.confirm('在本机识别 %d 张图片，跳过已索引项？文字以明文保存在本机正文索引，'
+                            '不改备注或标签。开启自动 AI 建议或允许发送正文时，图片文字也可能发送到模型。'
+                            % len(rows)):
+            return
+        def report(result):
+            done, cached, failed, issues = result
+            self.last_suggestion = None
+            if self.fulltext:
+                self.filter()
+            message = Ui.QMessageBox(Ui.QMessageBox.Information,'本机图片识字',
+                '新识别 %d 张，已有索引 %d 张，失败 %d 张' % (done,cached,failed),parent=self)
+            if issues:
+                message.setDetailedText('失败明细（最多 30 张）\n' + '\n'.join(issues))
+            message.addButton('关闭',Ui.QMessageBox.RejectRole)
+            suggest = None
+            if (done or cached) and self.tags:
+                suggest = message.addButton('预览离线标签建议',Ui.QMessageBox.AcceptRole)
+            message.exec_()
+            preview = suggest is not None and message.clickedButton() is suggest
+            message.deleteLater()
+            if preview:
+                tags = self.tags
+                self.run_tool('匹配图片文字', lambda stop: automatic_review(
+                    rows,tags,False,False,stop,database),self.review_batch)
+        self.run_tool('本机图片识字',lambda stop: index_images(root,database,rows,stop,self.progress.emit),report)
 
     def review_text(self, row, text, tags=()):
         if not isinstance(text,str) or not text.strip():
@@ -1535,11 +1584,13 @@ class Window(Ui.QMainWindow):
             mode = dialog.mode.currentIndex()
             rows = results if dialog.scope.currentIndex() else selected
             send_text = dialog.text.isChecked()
+            local_text = mode < 2 and dialog.local_text.isChecked()
         finally:
             dialog.deleteLater()
         tags = self.tags
         if mode != 3:
-            self.run_tool('本机推荐', lambda stop: automatic_review(rows, tags, mode != 2, mode != 1, stop),
+            database = self.library.database if local_text else None
+            self.run_tool('本机推荐', lambda stop: automatic_review(rows, tags, mode != 2, mode != 1, stop, database),
                           self.review_batch)
             return
         if not tags:
@@ -1980,6 +2031,7 @@ class Window(Ui.QMainWindow):
         include.setChecked(self.fulltext)
         include.toggled.connect(self.set_fulltext)
         body.addAction('建立或更新索引…', self.index_text).setEnabled(idle)
+        body.addAction('批量图片识字…',self.batch_ocr).setEnabled(idle and self.view != 3 and bool(self.model.rows))
         body.addAction('清空正文索引…', self.clear_text).setEnabled(idle)
         menu.addAction('查找重复文件', self.find_duplicates).setEnabled(idle)
         menu.addAction('本机 AI 自然语言搜索…', self.natural_search).setEnabled(idle)

@@ -1,12 +1,15 @@
 from collections import defaultdict
+from contextlib import closing
 import hashlib
+import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
 import subprocess
 import sys
-from threading import Timer
+from threading import Event, Thread
+from time import monotonic
 from xml.etree import ElementTree
 import zipfile
 
@@ -16,6 +19,7 @@ OFFICE = {'.docx','.xlsx','.pptx','.odt','.ods','.odp','.wps','.et','.dps','.ofd
 COMMANDS = {'.doc':'antiword', '.xls':'xls2csv', '.pdf':'pdftotext', '.wps':'antiword', '.et':'xls2csv'}
 LIMIT = 100000
 SUPPORTED = TEXT | OFFICE | set(COMMANDS)
+IMAGES = {'.png','.jpg','.jpeg','.bmp','.tif','.tiff','.webp'}
 
 
 def available_path(root, row, explicit=False):
@@ -37,30 +41,116 @@ def decode(data):
         return data.decode('gb18030', errors='replace')
 
 
-def command_text(args, seconds=10):
+def command_text(args, seconds=10, stop=None, env=None):
+    finished = Event()
+    deadline = monotonic() + seconds
+    def monitor():
+        while True:
+            remaining = deadline - monotonic()
+            if remaining <= 0 or (stop and stop()):
+                process.kill()
+                return
+            if finished.wait(min(0.1,remaining) if stop else remaining):
+                return
+
+    if stop and stop():
+        raise InterruptedError('已停止文字识别')
     with subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          env=env,
                           creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == 'win32' else 0) as process:
-        timer = Timer(seconds, process.kill)
-        timer.start()
+        watcher = Thread(target=monitor, daemon=True)
+        watcher.start()
         try:
             output = process.stdout.read(LIMIT * 4)
             if len(output) == LIMIT * 4:
                 process.kill()
             process.wait()
         finally:
-            timer.cancel()
+            finished.set()
+            watcher.join()
+    if stop and stop():
+        raise InterruptedError('已停止文字识别')
     if process.returncode and len(output) < LIMIT * 4:
         raise ValueError('文本提取失败，请检查文件格式和本机工具。')
     return decode(output)[:LIMIT].strip()
 
 
-def recognize(path):
+def ocr_engine(stop):
     tool = shutil.which('tesseract')
     if not tool:
-        raise ValueError('未找到本机 Tesseract，请安装并配置中文或英文语言包。')
-    if path.suffix.lower() not in ('.png','.jpg','.jpeg','.bmp','.tif','.tiff','.webp') or path.stat().st_size > 24000000:
+        raise ValueError('未找到本机 Tesseract，请按帮助中的图片识字说明安装。')
+    available = command_text([tool, '--list-langs'], stop=stop).splitlines()
+    languages = '+'.join(lang for lang in ('chi_sim','eng') if lang in available)
+    if not languages:
+        raise ValueError('请安装 Tesseract 简体中文或英文语言包。')
+    return tool, languages
+
+
+def recognize(path, stop=None, engine=None):
+    tool, languages = engine or ocr_engine(stop)
+    if path.suffix.lower() not in IMAGES or path.stat().st_size > 24000000:
         raise ValueError('请选择 24 MB 以内的常用位图。')
-    return command_text([tool, str(path), 'stdout', '-l', 'chi_sim+eng'], 25)
+    from PyQt5.QtGui import QImageReader
+    reader = QImageReader(str(path))
+    size = reader.size()
+    if (bytes(reader.format()) not in (b'png', b'jpg', b'jpeg', b'bmp', b'tiff', b'tif', b'webp')
+            or not size.isValid() or not 0 < size.width() * size.height() <= 30000000):
+        raise ValueError('图片格式不可读或超过 3000 万像素。')
+    return command_text([tool, str(path), 'stdout', '-l', languages, '-c', 'tessedit_page_number=0'],
+                        25, stop, dict(os.environ, OMP_THREAD_LIMIT='1'))
+
+
+def index_images(root, database, rows, stop, progress):
+    """Commit each verified page separately so an interrupted job can resume."""
+    done = cached = failed = 0
+    issues = []
+    engine = None
+    last_progress = 0
+    with closing(sqlite3.connect(str(database))) as db:
+        for number, row in enumerate(rows,1):
+            if stop():
+                break
+            path = row['path']
+            params = (row['id'],path,row['modified'],row['size'])
+            record = db.execute('''SELECT dev,inode,documents.file FROM files
+                LEFT JOIN documents ON documents.file=files.id
+                WHERE id=? AND path=? AND modified=? AND size=? AND missing=0''',params).fetchone()
+            if record and record[2] is not None:
+                cached += 1
+                continue
+            if engine is None:
+                engine = ocr_engine(stop)
+            def verified():
+                file = available_path(root,row)
+                info = file.stat()
+                if not record or (str(info.st_dev),str(info.st_ino),info.st_mtime_ns,info.st_size) != (
+                        record[0], record[1], row['modified'], row['size']):
+                    raise ValueError('图片已改变，请刷新后重试。')
+                return file
+            try:
+                if monotonic() - last_progress >= 0.25 or number == len(rows):
+                    progress('图片识字 %d / %d · 已保存 %d 张' % (number,len(rows),done))
+                    last_progress = monotonic()
+                text = recognize(verified(), stop, engine)
+                if stop():
+                    break
+                verified()
+                if not text.strip():
+                    raise ValueError('未识别出文字。')
+                with db:
+                    saved = db.execute('''INSERT OR IGNORE INTO documents SELECT id,? FROM files
+                        WHERE id=? AND path=? AND modified=? AND size=? AND missing=0 AND dev=? AND inode=?''',
+                        (text[:LIMIT].casefold(), *params, *record[:2]))
+                    if saved.rowcount != 1:
+                        raise ValueError('索引已改变，请刷新后重试。')
+                done += 1
+            except (ValueError, OSError, RuntimeError) as error:
+                if stop():
+                    break
+                failed += 1
+                if len(issues) < 30:
+                    issues.append('%s · %s' % (path,error))
+    return done, cached, failed, issues
 
 
 def office_text(path, limit):

@@ -21,11 +21,13 @@ class ReviewOptions(Ui.QDialog):
                             '离线 · 仅文件名日期', 'New API · 仅选中文件'])
         self.text = Ui.QCheckBox('同时发送备注和已索引正文片段')
         self.text.hide()
+        self.local_text = Ui.QCheckBox('本机匹配已索引正文和图片文字的前 8192 字')
         self.hint = Ui.QLabel()
         self.hint.setTextFormat(Qt.PlainText)
         self.hint.setWordWrap(True)
         layout.addRow('来源', self.mode)
         layout.addRow('范围', self.scope)
+        layout.addRow(self.local_text)
         layout.addRow(self.text)
         layout.addRow(self.hint)
         controls = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Ok | Ui.QDialogButtonBox.Cancel)
@@ -40,6 +42,7 @@ class ReviewOptions(Ui.QDialog):
         def change(index):
             remote = index == 3
             self.text.setVisible(remote)
+            self.local_text.setVisible(index < 2)
             self.scope.setEnabled(not remote)
             if remote:
                 self.scope.setCurrentIndex(0)
