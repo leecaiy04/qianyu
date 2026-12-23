@@ -48,4 +48,4 @@ Android 8.0 及以上。使用同一签名的 alpha2 可直接覆盖升级。alp
 
 使用 JDK 17、Android SDK 36 和 Gradle 9.3.1，在仓库根目录执行 `gradle -p android assembleDebug`。集成测试需要由工作流生成的桌面样本和 Android 模拟器。
 
-GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，确认来源和校验值后，用包含 OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.5.0-alpha5-unsigned.apk>`。签名包会生成在原包旁边。首次签名生成的测试私钥位于 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/`，仅由文件权限保护，请在私有机器上妥善备份，不要提交或上传密钥。后续覆盖升级需要沿用同一签名。
+GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.9.0-alpha16-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。

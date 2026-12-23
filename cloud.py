@@ -3,10 +3,12 @@ import json
 import os
 from pathlib import Path
 import re
+import sqlite3
 import tempfile
 import time
 import uuid
 import zlib
+from contextlib import closing
 
 from library import COLORS, TYPES
 
@@ -186,6 +188,30 @@ def validate(key, value):
     return value is True
 
 
+def split_batches(changes):
+    """Keep complete changes together and bound each JSON file by its encoded size."""
+    start = 0
+    buffer = bytearray(b'[')
+    for index, change in enumerate(changes):
+        key, value, parent = change
+        if not validate(key, value) or not isinstance(parent, str):
+            raise ValueError('本次变更含跨平台不兼容的路径或标签。')
+        encoded = encode(change)
+        if len(encoded) + 2 > MAX_BYTES:
+            raise ValueError('单条同步记录超过 16 MiB，请缩短对应备注或标签。')
+        if index > start and len(buffer) + len(encoded) + 2 > MAX_BYTES:
+            buffer.extend(b']')
+            yield changes[start:index], bytes(buffer)
+            start = index
+            buffer = bytearray(b'[')
+        if index > start:
+            buffer.extend(b',')
+        buffer.extend(encoded)
+    if changes:
+        buffer.extend(b']')
+        yield changes[start:], bytes(buffer)
+
+
 def decode_batch(name, content):
     match = FILENAME.fullmatch(name)
     if not match or len(content)>MAX_BYTES or hashlib.sha256(content).hexdigest() != match[3]:
@@ -240,6 +266,35 @@ def materialize(library, actual, desired, config):
     return pending
 
 
+def sync_overview(database, space):
+    """Inspect only this library's local queue. Do not create a journal or contact the server."""
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE name='cloud_log'").fetchone():
+            return 0, 0, False, []
+        batches, size = db.execute('''SELECT count(*),coalesce(sum(length(outbox)),0) FROM cloud_log
+            WHERE space=? AND outbox IS NOT NULL''', (space,)).fetchone()
+        row = db.execute('SELECT delayed FROM cloud_state WHERE space=?', (space,)).fetchone()
+        conflicts = db.execute('''SELECT id,created,label FROM cloud_history
+            WHERE space=? AND label LIKE '备注冲突%' ORDER BY id DESC''', (space,)).fetchall()
+        return batches, size, bool(row and row[0]), conflicts
+
+
+def conflict_notes(database, space, version):
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
+        db.execute('BEGIN')
+        row = db.execute("""SELECT data FROM cloud_history WHERE space=? AND id=?
+                            AND label LIKE '备注冲突%'""", (space,version)).fetchone()
+        if not row:
+            raise ValueError('冲突副本已过期，请刷新状态。')
+        notes = []
+        for key, alternate in unpack(row[0]).items():
+            if key[0] == 'note':
+                current = db.execute('SELECT note FROM files WHERE path=?', (key[1],)).fetchone()
+                notes.append((key[1], current[0] if current else None, alternate))
+        return sorted(notes)
+
+
 class Journal:
     def __init__(self, library, config):
         self.library, self.config = library, config
@@ -292,19 +347,19 @@ class Journal:
                 if key[0] in ('star','note','link') and value is None and key[1] in moves:
                     change[2] = 'move:' + encode([parent,moves[key[1]]]).decode()
             self.db.execute('DELETE FROM file_moves')
-        content = encode(changes)
-        if len(content)>MAX_BYTES or not all(validate(key,value) for key,value,parent in changes):
-            raise ValueError('本次变更超过 16 MiB 或含跨平台不兼容的路径、标签。')
-        self.clock += 1
-        name = 'qy1-%015d-%s-%s.json' % (self.clock,self.device,hashlib.sha256(content).hexdigest())
-        if self.clock > 1:
+        if self.clock:
             self.history('本机变更前 · %d 项' % len(changes), self.base)
         else:
             self.history('首次同步 · %d 项' % len(changes), actual)
-        for key,value,parent in changes:
-            self.items[tuple(key)] = [name,value]
+        # A receiver may apply the first batch before it has received all links.
+        changes.sort(key=lambda change: change[0][0] != 'tag')
+        for block, content in split_batches(changes):
+            self.clock += 1
+            name = 'qy1-%015d-%s-%s.json' % (self.clock,self.device,hashlib.sha256(content).hexdigest())
+            for key,value,parent in block:
+                self.items[tuple(key)] = [name,value]
+            self.db.execute('INSERT INTO cloud_log VALUES(?,?,?)',(self.space,name,content))
         self.base = {**{key:value for key,value in self.base.items() if not enabled(key,self.config)}, **actual}
-        self.db.execute('INSERT INTO cloud_log VALUES(?,?,?)',(self.space,name,content))
         return True
 
     def prepare(self):
@@ -322,11 +377,15 @@ class Journal:
         for blob, in self.db.execute('SELECT names FROM cloud_archive WHERE space=?',(self.space,)):
             seen.update(zlib.decompress(blob).decode().splitlines())
         sent = 0
-        for name, content in self.db.execute('SELECT name,outbox FROM cloud_log WHERE space=?',(self.space,)).fetchall():
+        logs = self.db.execute('SELECT name,outbox IS NOT NULL FROM cloud_log WHERE space=? ORDER BY name',
+                               (self.space,)).fetchall()
+        for name, pending in logs:
             if stop():
                 raise InterruptedError('已暂停同步')
             seen.add(name)
-            if content is not None:
+            if pending:
+                content = self.db.execute('SELECT outbox FROM cloud_log WHERE space=? AND name=?',
+                                          (self.space,name)).fetchone()[0]
                 if name not in names:
                     store.write(name,content)
                 else:

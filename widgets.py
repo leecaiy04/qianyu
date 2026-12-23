@@ -405,7 +405,8 @@ class HelpDialog(Ui.QDialog):
     def __init__(self, parent):
         super().__init__(parent)
         self.setWindowTitle('签屿使用教程')
-        self.resize(820, 560)
+        available = Ui.QApplication.primaryScreen().availableGeometry()
+        self.resize(min(820, available.width()-32), min(560, available.height()-60))
         layout = Ui.QVBoxLayout(self)
         self.search = Ui.QLineEdit()
         self.search.setPlaceholderText('搜索教程，例如「同步」「模型」「时间标签」')
@@ -421,6 +422,7 @@ class HelpDialog(Ui.QDialog):
         self.browser.setStyleSheet('background:transparent;')
         layout.addLayout(line(self.topics, self.browser), 1)
         close = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Close)
+        close.button(Ui.QDialogButtonBox.Close).setText('关闭')
         close.rejected.connect(self.reject)
         layout.addWidget(close)
         try:

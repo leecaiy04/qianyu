@@ -71,6 +71,38 @@ class Desktop(unittest.TestCase):
             self.assertTrue(dialog.start.isEnabled())
             dialog.close()
 
+    def test_local_conflict_dialog(self):
+        from PyQt5 import QtWidgets as Ui
+        from cloud import Journal
+        root = self.home / '同步库'
+        root.mkdir()
+        (root / '示例.txt').touch()
+        self.window.load(root)
+        self.settle()
+        sync = self.window.cloud
+        sync.config = dict(space='demo', mode=1, folder=str(root / '.qianyu/sync'), native=False,
+                           rules=False, filters=False)
+        sync.pause()
+        lib = self.window.library
+        lib.note(lib.files()[0]['id'], '当前')
+        journal = Journal(lib, sync.config)
+        with lib.db:
+            journal.history('备注冲突 · 1 项', {('note','示例.txt'): '副本'})
+        shown = []
+        def inspect(dialog):
+            shown.append(dialog.windowTitle())
+            if dialog.windowTitle() == '同步状态与冲突':
+                return 2
+            self.assertEqual([editor.toPlainText() for editor in dialog.findChildren(Ui.QPlainTextEdit)],
+                             ['当前', '副本'])
+            return 0
+        with patch.object(Ui.QDialog, 'exec_', inspect):
+            sync.overview()
+            self.settle()
+        self.assertEqual(shown, ['同步状态与冲突','备注冲突对照'])
+        self.assertFalse((root/'.qianyu').exists())
+        self.assertTrue(sync.paused)
+
     def test_preview_filter_apply_and_undo(self):
         from PyQt5 import QtWidgets as Ui
         from review_ui import ReviewDialog
@@ -89,6 +121,11 @@ class Desktop(unittest.TestCase):
             dialog.filter()
             dialog.select_all.click()
             self.assertEqual(len(dialog.model.checked), 1)
+            dialog.search.clear()
+            dialog.only_checked.click()
+            self.assertEqual(dialog.model.rowCount(), 1)
+            dialog.only_checked.click()
+            self.assertEqual(dialog.model.rowCount(), 3)
             dialog.search.setText('文种')
             dialog.filter()
             self.assertEqual(dialog.model.rowCount(), 1)

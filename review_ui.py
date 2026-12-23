@@ -4,7 +4,7 @@ from PyQt5.QtCore import Qt
 
 from library import tag_path
 from review import MAX_REMOTE_FILES
-from widgets import button, icon, label, line
+from widgets import BASE, button, icon, line
 
 
 class ReviewOptions(Ui.QDialog):
@@ -29,6 +29,7 @@ class ReviewOptions(Ui.QDialog):
         layout.addRow(self.text)
         layout.addRow(self.hint)
         controls = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Ok | Ui.QDialogButtonBox.Cancel)
+        controls.button(Ui.QDialogButtonBox.Cancel).setText('取消')
         self.start = controls.button(Ui.QDialogButtonBox.Ok)
         self.start.setText('生成预览')
         self.start.setObjectName('main')
@@ -62,6 +63,7 @@ class Changes(Core.QAbstractTableModel):
         self.labels = {name: tag_path(tag) for name, tag in review.definitions.items()}
         self.checked = set()
         self.visible = range(len(review.changes))
+        self.only_checked = False
 
     def rowCount(self, parent=Core.QModelIndex()):
         return 0 if parent.isValid() else len(self.visible)
@@ -96,7 +98,12 @@ class Changes(Core.QAbstractTableModel):
             return False
         number = self.visible[index.row()]
         (self.checked.add if value == Qt.Checked else self.checked.discard)(number)
-        self.dataChanged.emit(index, index, [role])
+        if self.only_checked and number not in self.checked:
+            self.beginRemoveRows(Core.QModelIndex(), index.row(), index.row())
+            del self.visible[index.row()]
+            self.endRemoveRows()
+        else:
+            self.dataChanged.emit(index, index, [role])
         self.countChanged.emit()
         return True
 
@@ -104,14 +111,22 @@ class Changes(Core.QAbstractTableModel):
         if not self.visible:
             return
         (self.checked.update if checked else self.checked.difference_update)(self.visible)
-        self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount()-1, 0), [Qt.CheckStateRole])
+        if self.only_checked and not checked:
+            self.beginResetModel()
+            self.visible = []
+            self.endResetModel()
+        else:
+            self.dataChanged.emit(self.index(0, 0), self.index(self.rowCount()-1, 0), [Qt.CheckStateRole])
         self.countChanged.emit()
 
-    def filter(self, text, kind):
+    def filter(self, text, kind, only_checked=False):
         words = text.casefold().split()
         self.beginResetModel()
+        self.only_checked = only_checked
         self.visible = []
         for number, item in enumerate(self.review.changes):
+            if only_checked and number not in self.checked:
+                continue
             if kind and ('id' in self.review.definitions[item.label]) != (kind == 1):
                 continue
             if words:
@@ -127,19 +142,24 @@ class ReviewDialog(Ui.QDialog):
     def __init__(self, parent, review):
         super().__init__(parent)
         self.setWindowTitle('贴标预览')
-        self.resize(940, 570)
+        available = Ui.QApplication.primaryScreen().availableGeometry()
+        self.resize(min(940, available.width()-32), min(570, available.height()-60))
         self.model = Changes(review, self)
         layout = Ui.QVBoxLayout(self)
-        layout.addWidget(label(review.summary(), 15, bold=True))
+        heading = Ui.QLabel(review.summary())
+        heading.setWordWrap(True)
+        heading.setStyleSheet('font-size:15px;font-weight:600;')
+        layout.addWidget(heading)
         self.search = Ui.QLineEdit()
         self.search.addAction(icon('search'), Ui.QLineEdit.LeadingPosition)
         self.search.setPlaceholderText('筛选路径、标签或依据')
         self.search.setClearButtonEnabled(True)
         self.kind = Ui.QComboBox()
         self.kind.addItems(['所有定义', '已有标签', '新建标签'])
+        self.only_checked = Ui.QCheckBox('只看已勾选')
         self.select_all = button('check', '勾选当前可见项', lambda: self.model.mark(True), '勾选可见项')
         self.clear = button('x', '取消可见项的勾选', lambda: self.model.mark(False))
-        layout.addLayout(line(self.search, self.kind, self.select_all, self.clear))
+        layout.addLayout(line(self.search, self.kind, self.only_checked, self.select_all, self.clear))
         self.table = Ui.QTableView()
         self.table.setModel(self.model)
         self.table.setShowGrid(False)
@@ -148,11 +168,17 @@ class ReviewDialog(Ui.QDialog):
         self.table.setSelectionBehavior(Ui.QAbstractItemView.SelectRows)
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(32)
-        self.table.setColumnWidth(1, 220)
-        self.table.setColumnWidth(2, 70)
-        self.table.setColumnWidth(3, 185)
+        self.table.setColumnWidth(1, min(220, self.width() // 4))
+        self.table.setColumnWidth(2, 62)
+        self.table.setColumnWidth(3, min(185, self.width() // 5))
         self.table.horizontalHeader().setSectionResizeMode(0, Ui.QHeaderView.Stretch)
-        self.table.setStyleSheet('QTableView {background:transparent;}')
+        self.table.setStyleSheet('''
+            QTableView {background:transparent;border:none;selection-background-color:#216d66;selection-color:white;}
+            QTableView::indicator {width:15px;height:15px;border:1px solid #81949e;border-radius:3px;background:white;}
+            QTableView::indicator:checked {background:#85e2d4;border-color:#007d70;image:url("%s");}
+            QHeaderView::section {padding:5px;border:none;border-bottom:1px solid #93abb4;background:%s;}
+        ''' % ((BASE / 'icons/check.svg').as_posix(),
+               '#303438' if Ui.QApplication.instance().property('dark') else '#f4f7fa'))
         layout.addWidget(self.table, 1)
         if review.warnings:
             issues = Ui.QPlainTextEdit()
@@ -161,7 +187,7 @@ class ReviewDialog(Ui.QDialog):
                 '\n仅显示前 200 项' if len(review.warnings) > 200 else ''))
             issues.setMaximumHeight(100)
             layout.addWidget(issues)
-        self.total = label('')
+        self.total = Ui.QLabel()
         cancel = Ui.QPushButton('取消')
         cancel.clicked.connect(self.reject)
         self.apply = button('check', '应用全部勾选项', self.accept, '应用勾选项', True)
@@ -173,6 +199,7 @@ class ReviewDialog(Ui.QDialog):
         self.search.textChanged.connect(self.queue_filter)
         self.search.returnPressed.connect(self.filter)
         self.kind.currentIndexChanged.connect(self.filter)
+        self.only_checked.toggled.connect(self.filter)
         self.timer.timeout.connect(self.filter)
         self.update_total()
 
@@ -184,11 +211,11 @@ class ReviewDialog(Ui.QDialog):
 
     def filter(self):
         self.timer.stop()
-        self.model.filter(self.search.text(), self.kind.currentIndex())
+        self.model.filter(self.search.text(), self.kind.currentIndex(), self.only_checked.isChecked())
 
     def update_total(self):
         size, checked = self.model.rowCount(), len(self.model.checked)
         self.total.setText('当前显示 %d 项    共勾选 %d 项' % (size, checked))
-        self.select_all.setEnabled(bool(size))
+        self.select_all.setEnabled(bool(size) and not self.only_checked.isChecked())
         self.clear.setEnabled(bool(size))
         self.apply.setEnabled(bool(checked))

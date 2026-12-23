@@ -69,6 +69,10 @@ class AutoTag(unittest.TestCase):
         self.assertEqual(self.act('preview')['would_add'],0)
         self.assertEqual(before,{p.name:p.read_bytes() for p in sync.iterdir()})
         self.assertEqual(state.read_bytes(),snapshot)
+        (self.root/'项目甲/会议/2024-02-29 周会.txt').write_bytes(b'updated')
+        preview = self.act('preview')
+        self.assertEqual((preview['skipped'], preview['would_add']), (3,0))
+        self.assertEqual(state.read_bytes(),snapshot)
 
     def test_preview_ai_off_and_report(self):
         self.write('settings',dict(ai=dict(base='http://127.0.0.1:1',model='mock',send_text=True),limit=1))
@@ -96,6 +100,16 @@ class AutoTag(unittest.TestCase):
         record.unlink()
         with self.assertRaisesRegex(ValueError,'历史缺失'):
             self.act('preview')
+
+    def test_split_batches(self):
+        for index in range(20):
+            (self.root / '项目甲' / ('会议 %d.txt' % index)).touch()
+        with patch('cloud.MAX_BYTES', 260):
+            self.assertEqual(self.act()['added'],20)
+            records = list((self.root/'.qianyu/sync').glob('qy1-*.json'))
+            self.assertGreater(len(records),1)
+            self.assertTrue(all(record.stat().st_size<=260 for record in records))
+            self.assertEqual(self.act()['added'],0)
 
     def test_rules_and_manual_removal(self):
         self.assertEqual(self.act()['added'],0)

@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from cloud import recovery_files
+from cloud import Folder, Journal, conflict_notes, decode_batch, recovery_files, sync_overview
 from library import Library, scan
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review
 
@@ -31,6 +31,22 @@ class BatchReview(unittest.TestCase):
 
     def preview(self):
         return plan_review(self.library.files(), self.library.tags(), self.plan)
+
+    def test_scan_scope_and_cancellation(self):
+        before = scan(self.root)
+        for relative in ('.qianyu/sync/tmp', '项目甲/.qianyu/db', '$$TGL.DATA/ignored', '~$草稿.docx'):
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        if os.name != 'nt':
+            (self.root / '循环').symlink_to(self.root, target_is_directory=True)
+            (self.root / '指向文件').symlink_to(self.file)
+        directories = []
+        self.assertEqual(scan(str(self.root), directories=directories), before)
+        self.assertEqual(directories[0], str(self.root))
+        self.assertEqual(len(directories), 4)
+        self.assertIsNone(scan(self.root, cancelled=lambda: True))
+        self.assertIn('项目甲/会议/' + self.file.name, before)
 
     def test_partial_undo_and_inheritance(self):
         project = self.library.save_tag('项目甲', '公司', color='red')
@@ -75,6 +91,94 @@ class BatchReview(unittest.TestCase):
             apply_review(self.library, review, range(4))
         self.library.undo()
         self.assertFalse(any(r['tags'] for r in self.library.files()))
+
+    def test_split_sync_retry_and_undo(self):
+        other_root = self.root.parent / '另一台电脑'
+        other_root.mkdir()
+        other = Library(other_root)
+        self.addCleanup(other.db.close)
+        other.sync(scan(self.root))
+        config = dict(space='review', filters=False, rules=False)
+        sender, receiver = (Journal(lib, config) for lib in (self.library, other))
+        folder = Folder(self.root, self.root / '.qianyu/sync')
+        keep = self.library.save_tag('原标签')
+        row_id = self.library.files()[0]['id']
+        self.library.assign([row_id], [keep])
+        self.library.note(row_id, '保留原备注')
+        sender.prepare()
+        sender.exchange(folder, lambda: False)
+        receiver.prepare()
+        receiver.receive(receiver.exchange(folder, lambda: False)[1])
+        review = self.preview()
+        apply_review(self.library, review, range(len(review.changes)))
+
+        def receive_all():
+            for attempt in range(20):
+                _, incoming = receiver.exchange(folder, lambda: False)
+                if not incoming:
+                    return
+                receiver.receive(incoming)
+            self.fail('接收批次未结束')
+
+        with patch('cloud.MAX_BYTES', 240):
+            sender.prepare()
+            batches = self.library.db.execute('SELECT name,outbox FROM cloud_log WHERE outbox IS NOT NULL').fetchall()
+            self.assertGreater(len(batches), 1)
+            for name, blob in batches:
+                self.assertLessEqual(len(blob), 240)
+                self.assertTrue(decode_batch(name, blob))
+            original = folder.write
+            def interrupt(name, blob):
+                if name == sorted(b[0] for b in batches)[1]:
+                    raise OSError('断开')
+                original(name,blob)
+            with patch.object(folder, 'write', interrupt), self.assertRaises(OSError):
+                sender.exchange(folder, lambda: False)
+            self.assertEqual(sender.exchange(folder, lambda: False)[0], len(batches)-1)
+            receive_all()
+            self.assertEqual(sum(len(r['tags']) for r in other.files()), 5)
+            self.library.undo()
+            sender.prepare()
+            sender.exchange(folder, lambda: False)
+            receive_all()
+            kept = [r for r in other.files() if r['tags']]
+            self.assertEqual(len(kept), 1)
+            self.assertEqual(kept[0]['note'], '保留原备注')
+            self.assertEqual([other.tags()[key]['name'] for key in kept[0]['tags']], ['原标签'])
+
+    def test_oversized_record_rolls_back(self):
+        journal = Journal(self.library, dict(space='review', filters=False, rules=False))
+        for i in range(10):
+            self.library.save_tag('标签' + str(i))
+        self.library.note(self.library.files()[0]['id'], '过长' * 100)
+        with patch('cloud.MAX_BYTES', 200), self.assertRaisesRegex(ValueError, '单条'):
+            journal.prepare()
+        self.assertFalse(self.library.db.execute('SELECT 1 FROM cloud_log').fetchone())
+        self.assertFalse(self.library.db.execute('SELECT 1 FROM cloud_history').fetchone())
+        journal.prepare()
+        self.assertEqual(self.library.db.execute('SELECT count(*) FROM cloud_log').fetchone()[0], 1)
+
+    def test_local_sync_overview(self):
+        source = self.library
+        self.assertEqual(sync_overview(source.database, 'room'), (0,0,False,[]))
+        row = source.files()[0]
+        source.note(row['id'], '现在的备注')
+        journal = Journal(source, dict(space='room', filters=False, rules=False))
+        journal.prepare()
+        with source.db:
+            journal.history('备注冲突 · 1 项', {('note', row['path']): '另一台设备'})
+        before = source.db.total_changes
+        batches, size, delayed, conflicts = sync_overview(source.database, 'room')
+        self.assertEqual(batches, 1)
+        self.assertGreater(size, 0)
+        self.assertFalse(delayed)
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(sync_overview(source.database, 'other'), (0,0,False,[]))
+        self.assertEqual(conflict_notes(source.database, 'room', conflicts[0][0]),
+                         [(row['path'], '现在的备注', '另一台设备')])
+        with self.assertRaises(ValueError):
+            conflict_notes(source.database, 'other', conflicts[0][0])
+        self.assertEqual(source.db.total_changes, before)
 
     def test_stale_and_cancel(self):
         review = self.preview()

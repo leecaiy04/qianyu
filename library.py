@@ -37,15 +37,18 @@ def data_dir(root=None):
 
 def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None):
     entries = {}
-    folders = [root]
-    excluded = data_dir().resolve()
+    root = os.fspath(root)
+    folders = [(root, '')]
+    excluded = os.path.normcase(str(data_dir().resolve()))
     errors = []
     while folders:
-        folder = folders.pop()
+        if cancelled():
+            return None
+        folder, prefix = folders.pop()
         if directories is not None and len(directories) < 257:
-            directories.append(str(folder))
+            directories.append(folder)
         try:
-            with os.scandir(str(folder)) as listing:
+            with os.scandir(folder) as listing:
                 for item in listing:
                     if cancelled():
                         return None
@@ -53,18 +56,17 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None, directories
                         continue
                     try:
                         item.name.encode("utf8")
-                        path = Path(item.path)
                         if os.name == 'nt':
                             attributes = item.stat(follow_symlinks=False).st_file_attributes
                             if attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
                                 continue
                             if item.is_dir(follow_symlinks=False) and attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                                 continue
-                        if item.is_dir(follow_symlinks=False) and path != excluded:
-                            folders.append(path)
+                        if item.is_dir(follow_symlinks=False) and os.path.normcase(item.path) != excluded:
+                            folders.append((item.path, prefix + item.name + '/'))
                         elif item.is_file(follow_symlinks=False):
-                            info = path.stat() if os.name == 'nt' else item.stat(follow_symlinks=False)
-                            entries[path.relative_to(root).as_posix()] = (
+                            info = os.stat(item.path) if os.name == 'nt' else item.stat(follow_symlinks=False)
+                            entries[prefix + item.name] = (
                                 str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
                             if len(entries) % 500 == 0:
                                 progress(len(entries))

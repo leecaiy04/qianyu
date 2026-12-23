@@ -6,11 +6,11 @@ import time
 
 from PyQt5 import QtCore as Core, QtWidgets as Ui
 
-from cloud import Folder, Journal, atomic_write, encode, valid_path
+from cloud import Folder, Journal, atomic_write, conflict_notes, encode, sync_overview, valid_path
 from jobs import Channel
 from library import Library
 from nextcloud import WebDAV, address
-from widgets import button, line
+from widgets import button, file_size, line
 
 
 def credential(database, config, password=None):
@@ -315,6 +315,100 @@ class Sync:
             if incoming or native:
                 self.timer.start(4000)
 
+    def overview(self):
+        window = self.window
+        if not self.config:
+            self.settings()
+            return
+        database, space = window.library.database, self.config['space']
+        def show(summary):
+            if self.config.get('space') != space or window.library.database != database:
+                return
+            batches, size, delayed, conflicts = summary
+            dialog = Ui.QDialog(window)
+            dialog.setWindowTitle('同步状态与冲突')
+            layout = Ui.QFormLayout(dialog)
+            def row(name, text):
+                value = Ui.QLabel()
+                value.setWordWrap(True)
+                value.setTextFormat(Core.Qt.PlainText)
+                value.setTextInteractionFlags(Core.Qt.TextSelectableByMouse)
+                value.setText(text)
+                layout.addRow(name, value)
+            local = self.config['mode'] == 1
+            row('同步方式', '本地同步目录' if local else 'WebDAV 直连')
+            row('标注目录', self.config['folder'] if local else self.config['remote'])
+            row('当前状态', self.status.text() or '尚未完成同步')
+            row('已排队待发送', '%d 批 · %s' % (batches, file_size(size)))
+            if self.dirty:
+                row('本机变更', '下次同步时核对')
+            if delayed:
+                row('延迟合并', '等待对应文件或路径')
+            if self.failures:
+                row('最近错误', self.status.toolTip())
+            versions = Ui.QComboBox()
+            versions.setEnabled(bool(conflicts))
+            for version, stamp, title in conflicts:
+                versions.addItem(stamp + ' · ' + title, version)
+            if not conflicts:
+                versions.addItem('暂无保留的备注冲突')
+            view = button('file-text', '对照当前备注与副本', lambda:dialog.done(2), '对照')
+            view.setEnabled(bool(conflicts))
+            layout.addRow('冲突历史', line(versions,view))
+            sync = button('refresh-cw', '立即同步', dialog.accept, '立即同步', True)
+            close = Ui.QPushButton('关闭')
+            close.clicked.connect(dialog.reject)
+            layout.addRow(line(None,close,sync))
+            dialog.resize(540,240)
+            result = dialog.exec_()
+            version = versions.currentData()
+            dialog.deleteLater()
+            if result == 2:
+                window.run_tool('读取冲突副本', lambda stop: conflict_notes(database,space,version),
+                                self.compare_notes)
+            elif result == 1:
+                self.run(True)
+
+        window.run_tool('读取同步状态', lambda stop: sync_overview(database,space), show)
+
+    def compare_notes(self, notes):
+        if not notes:
+            return
+        dialog = Ui.QDialog(self.window)
+        dialog.setWindowTitle('备注冲突对照')
+        layout = Ui.QVBoxLayout(dialog)
+        paths = Ui.QComboBox()
+        paths.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
+        paths.addItems([item[0] for item in notes])
+        layout.addWidget(paths)
+        fields = []
+        columns = Ui.QHBoxLayout()
+        for title in ('当前备注','冲突副本'):
+            column = Ui.QVBoxLayout()
+            field = Ui.QPlainTextEdit()
+            field.setReadOnly(True)
+            copy = button('copy','复制'+title,lambda editor=field:Ui.QApplication.clipboard().setText(editor.toPlainText()))
+            column.addLayout(line(Ui.QLabel(title),None,copy))
+            column.addWidget(field)
+            columns.addLayout(column)
+            fields.append((field,copy))
+        layout.addLayout(columns)
+        def display(index):
+            path, current, alternate = notes[index]
+            paths.setToolTip(path)
+            for (field,copy),value in zip(fields,(current,alternate)):
+                field.setPlainText(value or '')
+                field.setPlaceholderText('本机暂无此文件' if field is fields[0][0] and value is None else '空备注')
+                copy.setEnabled(bool(value))
+        paths.currentIndexChanged.connect(display)
+        display(0)
+        close = Ui.QPushButton('关闭')
+        close.clicked.connect(dialog.reject)
+        layout.addLayout(line(None,close))
+        dialog.resize(730,430)
+        dialog.exec_()
+        dialog.deleteLater()
+
     def history(self):
         library = self.window.library
         config = library.option('cloud',{})
@@ -332,6 +426,7 @@ class Sync:
         actions = menu.addMenu('Nextcloud 同步')
         actions.addAction('同步设置…',self.settings).setEnabled(idle and not self.job.current)
         if self.config:
+            actions.addAction('同步状态与冲突…',self.overview).setEnabled(idle and not self.job.current)
             actions.addAction('立即同步',lambda:self.run(True)).setEnabled(idle and not self.job.current)
             actions.addAction('同步历史与恢复…',self.history).setEnabled(idle and not self.job.current)
             if not self.paused:

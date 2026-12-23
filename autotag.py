@@ -11,7 +11,7 @@ from contextlib import closing
 from pathlib import Path
 
 from ai_client import endpoint, new_api
-from cloud import Folder, decode_batch, encode, valid_path
+from cloud import Folder, decode_batch, encode, split_batches, valid_path
 from documents import available_path, extract, SUPPORTED
 from library import filename_dates as dates, scan
 from prepare_import import check, match_plan, validate_plan
@@ -40,9 +40,16 @@ class Ledger:
         self.db = db
         self.store = Folder(root, root / '.qianyu' / 'sync', create=not preview)
         self.preview = preview
-        db.execute('CREATE TABLE IF NOT EXISTS batches(name TEXT PRIMARY KEY)')
-        db.execute('CREATE TABLE IF NOT EXISTS seen(path TEXT,tag TEXT,PRIMARY KEY(path,tag))')
-        db.execute('CREATE TABLE IF NOT EXISTS definitions(tag TEXT PRIMARY KEY,stamp TEXT,active INTEGER)')
+        # In preview only the new journal entries go to temporary tables.
+        schema = 'temp' if preview else 'main'
+        db.execute(f'CREATE TABLE IF NOT EXISTS {schema}.batches(name TEXT PRIMARY KEY)')
+        db.execute(f'CREATE TABLE IF NOT EXISTS {schema}.seen(path TEXT,tag TEXT,PRIMARY KEY(path,tag))')
+        db.execute(f'CREATE TABLE IF NOT EXISTS {schema}.definitions(tag TEXT PRIMARY KEY,stamp TEXT,active INTEGER)')
+        self.seen_sql = 'SELECT 1 FROM seen WHERE path=?1 AND tag=?2'
+        if preview and db.execute("SELECT 1 FROM main.sqlite_master WHERE type='table' AND name='batches'").fetchone():
+            db.execute('INSERT INTO temp.batches SELECT * FROM main.batches')
+            db.execute('INSERT INTO temp.definitions SELECT * FROM main.definitions')
+            self.seen_sql += ' UNION ALL SELECT 1 FROM main.seen WHERE path=?1 AND tag=?2'
         self.refresh()
 
     def refresh(self):
@@ -64,7 +71,7 @@ class Ledger:
 
     def allowed(self, path, tag):
         return (self.tags.get(tag.casefold(), (tag, 1)) == (tag, 1)
-                and not self.db.execute('SELECT 1 FROM seen WHERE path=? AND tag=?', (path, tag)).fetchone())
+                and not self.db.execute(self.seen_sql, (path, tag)).fetchone())
 
     def publish(self, pairs, definitions):
         check(not self.preview, '试跑不能发布标签。')
@@ -80,16 +87,19 @@ class Ledger:
                 created.add(tag)
             changes.append([['link', path, tag], True, ''])
             count += 1
-        if changes:
-            body = encode(changes)
-            name = 'qy1-%015d-%s-%s.json' % (self.clock+1, uuid.uuid4().hex, hashlib.sha256(body).hexdigest())
-            decode_batch(name, body)
+        for _, body in split_batches(changes):
+            self.clock += 1
+            name = 'qy1-%015d-%s-%s.json' % (self.clock, uuid.uuid4().hex, hashlib.sha256(body).hexdigest())
             self.store.write(name, body)
+        if changes:
             self.refresh()
         return count
 
 
 def setup(db, root):
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='binding'").fetchone():
+        check(db.execute('SELECT root FROM binding').fetchone() == (str(root),), '状态库与资料库不匹配')
+        return
     db.execute('CREATE TABLE IF NOT EXISTS binding(root TEXT)')
     db.execute('INSERT INTO binding SELECT ? WHERE NOT EXISTS (SELECT 1 FROM binding)', (str(root),))
     check(db.execute('SELECT root FROM binding').fetchone()[0] == str(root), '状态库与资料库不匹配')
@@ -145,12 +155,13 @@ def process(root, db, plan, config, action='run', ids=()):
             pairs.add((path,tag))
             db.execute('DELETE FROM review WHERE id=?',(key,))
     else:
-        previous = dict(db.execute('SELECT path,signature FROM processed'))
-        for path in previous.keys()-entries.keys():
-            db.execute('DELETE FROM processed WHERE path=?',(path,))
-            db.execute('DELETE FROM review WHERE path=?',(path,))
+        if not preview:
+            gone = [(p,) for p, in db.execute('SELECT path FROM processed') if p not in entries]
+            db.executemany('DELETE FROM processed WHERE path=?',gone)
+            db.executemany('DELETE FROM review WHERE path=?',gone)
         for path in sorted(entries):
-            if previous.get(path)==signature(path):
+            if db.execute('SELECT 1 FROM processed WHERE path=? AND signature=?',
+                          (path, signature(path))).fetchone():
                 if preview:
                     stats['unchanged'] += 1
                 continue
@@ -164,7 +175,8 @@ def process(root, db, plan, config, action='run', ids=()):
                     continue
                 break
             stats['processed'] += 1
-            db.execute('DELETE FROM review WHERE path=?',(path,))
+            if not preview:
+                db.execute('DELETE FROM review WHERE path=?',(path,))
             filename = Path(path).name
             matches = match_plan(path, folders, files)
             reasons = {tag: '指定文件' if src == path else '目录 · ' + src for tag,src in matches.items()}
@@ -231,12 +243,11 @@ def execute(root, workspace, action, ids=()):
     state = workspace/'state.sqlite3'
     check(not state.is_symlink(), '工作区状态库不能为符号链接')
     readonly = action in ('preview','list')
-    with closing(sqlite3.connect(':memory:' if readonly else str(state),timeout=5)) as db, db:
-        if readonly and state.exists():
-            with closing(sqlite3.connect(state.as_uri()+'?mode=ro',uri=True,timeout=5)) as source:
-                source.backup(db, pages=512)
-        if not readonly:
-            db.execute('BEGIN IMMEDIATE')
+    source = str(state)
+    if readonly:
+        source = state.as_uri()+'?mode=ro' if state.exists() and state.stat().st_size else ':memory:'
+    with closing(sqlite3.connect(source,uri=readonly,timeout=5)) as db, db:
+        db.execute('BEGIN' if readonly else 'BEGIN IMMEDIATE')
         return process(root,db,plan,config,action,ids)
 
 
