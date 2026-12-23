@@ -59,6 +59,27 @@ def directory_id(folder):
     return str(info.st_dev), str(info.st_ino)
 
 
+class FilenameRules:
+    """Match the same literal keywords in the preview and on subsequent scans."""
+    def __init__(self, rules):
+        self.clues = {}
+        for key, words in rules.items():
+            for word in words:
+                word = word.casefold()
+                if word:
+                    self.clues.setdefault(word[0], []).append((word,int(key)))
+
+    def match(self, name):
+        text = name.casefold()
+        found = {}
+        for first in set(text).intersection(self.clues):
+            for word, key in self.clues[first]:
+                previous = found.get(key,'')
+                if (len(word),word) > (len(previous),previous) and word in text:
+                    found[key] = word
+        return found
+
+
 class ScanCancelled(Exception):
     pass
 
@@ -188,6 +209,13 @@ class Library:
             CREATE TABLE IF NOT EXISTS file_moves(old TEXT PRIMARY KEY, destination TEXT);
             CREATE TABLE IF NOT EXISTS undo_links(file INTEGER REFERENCES files ON DELETE CASCADE,
                 tag INTEGER REFERENCES tags ON DELETE CASCADE, added INTEGER, PRIMARY KEY(file,tag));
+            CREATE TABLE IF NOT EXISTS rule_links(id INTEGER PRIMARY KEY AUTOINCREMENT,
+                file INTEGER NOT NULL, tag INTEGER NOT NULL, word TEXT NOT NULL, UNIQUE(file,tag),
+                FOREIGN KEY(file,tag) REFERENCES links(file,tag) ON DELETE CASCADE);
+            CREATE INDEX IF NOT EXISTS rule_tag ON rule_links(tag);
+            CREATE TABLE IF NOT EXISTS undo_rule_links(file INTEGER NOT NULL, tag INTEGER NOT NULL,
+                word TEXT NOT NULL, PRIMARY KEY(file,tag),
+                FOREIGN KEY(file,tag) REFERENCES undo_links(file,tag) ON DELETE CASCADE);
         """)
 
     def option(self, name, default=None):
@@ -294,19 +322,28 @@ class Library:
                                 ((name, *entries[name]) for name in changed))
             rules = self.option('rules', {})
             if rules:
-                self.apply_rules(rules, changed)
+                self.apply_rules(rules, changed, check_cancelled)
             check_cancelled()
         return len(moves)
 
-    def apply_rules(self, rules, paths):
-        pairs = [(word.casefold(), int(key)) for key, words in rules.items() for word in words]
-        def matches():
-            for path in paths:
-                filename = path.rsplit('/', 1)[-1].casefold()
-                for word, key in pairs:
-                    if word and word in filename:
-                        yield key, path
-        self.db.executemany('INSERT OR IGNORE INTO links SELECT id,? FROM files WHERE path=? AND missing=0', matches())
+    def apply_rules(self, rules, paths, check_cancelled=lambda:None):
+        matcher = FilenameRules(rules)
+        folders = {}
+        for directory,key in self.db.execute('SELECT path,tag FROM folders'):
+            folders.setdefault(directory,set()).add(key)
+        for path in paths:
+            check_cancelled()
+            hits = matcher.match(path.rsplit('/',1)[-1])
+            if not hits:
+                continue
+            row = self.db.execute('SELECT id FROM files WHERE path=? AND missing=0',(path,)).fetchone()
+            if not row:
+                continue
+            for key,word in hits.items():
+                if folders and any(key in folders.get(p.as_posix(),()) for p in Path(path).parents):
+                    continue
+                if self.db.execute('INSERT OR IGNORE INTO links VALUES(?,?)',(row[0],key)).rowcount:
+                    self.db.execute('INSERT INTO rule_links(file,tag,word) VALUES(?,?,?)',(row[0],key,word))
 
     def relink(self, source, path):
         target = self.db.execute('SELECT id FROM files WHERE path=? AND missing=0', (path,)).fetchone()
@@ -426,13 +463,22 @@ class Library:
                 self.set_option('recent_tags',list(dict.fromkeys([*add,*self.option('recent_tags',[])]))[:9])
             self.db.executemany('INSERT OR IGNORE INTO links VALUES(?,?)',
                                 ((item, tag) for item in ids for tag in add))
+            if remove:
+                self.remember_rule_links()
             self.db.executemany('DELETE FROM links WHERE file=? AND tag=?',
                                 ((item, tag) for item in ids for tag in remove))
+
+    def remember_rule_links(self):
+        self.db.execute('''INSERT INTO undo_rule_links SELECT file,tag,word FROM undo_links
+            JOIN rule_links USING(file,tag) WHERE added=0''')
 
     def undo(self):
         with self.db:
             self.db.execute('DELETE FROM links WHERE (file,tag) IN (SELECT file,tag FROM undo_links WHERE added=1)')
+            self.db.execute('''DELETE FROM undo_rule_links WHERE (file,tag) IN
+                (SELECT file,tag FROM links JOIN undo_rule_links USING(file,tag))''')
             self.db.execute('INSERT OR IGNORE INTO links SELECT file,tag FROM undo_links WHERE added=0')
+            self.db.execute('INSERT INTO rule_links(file,tag,word) SELECT file,tag,word FROM undo_rule_links')
             self.db.execute('DELETE FROM undo_links')
 
     def star(self, ids, value):

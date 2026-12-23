@@ -140,6 +140,62 @@ class Desktop(unittest.TestCase):
             self.assertTrue(dialog.start.isEnabled())
             dialog.close()
 
+    def test_rule_dialog_and_retract(self):
+        from PyQt5 import QtWidgets as Ui
+        from review_ui import RuleManager, ReviewDialog
+        root = self.home/'规则'
+        root.mkdir()
+        for name in ('会议甲.txt','会议乙.txt'):
+            (root/name).touch()
+        w = self.window
+        w.load(root)
+        self.settle()
+        key = w.library.save_tag('纪要','文种')
+        w.rebuild()
+        self.settle()
+        def inspect(dialog):
+            if isinstance(dialog, RuleManager):
+                dialog.search.setText('不存在')
+                self.assertFalse(dialog.edit.isEnabled())
+                dialog.search.setText('会议')
+                self.assertTrue(dialog.history.isEnabled())
+                self.assertEqual(dialog.selected_key(),key)
+                return 3
+            model = dialog.model
+            if not dialog.model.review.removing:
+                self.assertTrue(dialog.save_only.isEnabled())
+                self.assertFalse(dialog.apply.isEnabled())
+                self.assertEqual(model.rowCount(),2)
+                dialog.search.setText('会议甲')
+                dialog.filter()
+                dialog.select_all.click()
+                self.assertFalse(dialog.save_only.isEnabled())
+            else:
+                self.assertEqual(model.rowCount(),1)
+                dialog.select_all.click()
+            return 1
+        with patch.object(Ui.QInputDialog,'getMultiLineText',return_value=('会议',True)), \
+                patch.object(w,'confirm', return_value=True),patch.object(ReviewDialog,'exec_',return_value=2):
+            w.rule(key)
+            self.settle()
+        self.assertFalse(any(row['tags'] for row in w.rows))
+        self.assertEqual(w.library.option('rules'),{str(key):['会议']})
+        with patch.object(Ui.QInputDialog,'getMultiLineText',return_value=('会议',True)), \
+                patch.object(w,'confirm', return_value=True),patch.object(Ui.QDialog,'exec_',inspect):
+            w.rule(key)
+            self.settle()
+            self.assertEqual([r['name'] for r in w.rows if r['tags']],['会议甲.txt'])
+            w.manage_rules()
+            self.settle()
+            self.assertFalse(any(row['tags'] for row in w.rows))
+            w.undo_tags()
+            self.settle()
+            self.assertEqual([r['name'] for r in w.rows if r['tags']],['会议甲.txt'])
+            w.rule(key,disable=True)
+            self.settle()
+            self.assertFalse(w.library.option('rules'))
+            self.assertEqual([r['name'] for r in w.rows if r['tags']],['会议甲.txt'])
+
     def test_image_scope_and_preview(self):
         from PyQt5 import QtWidgets as Ui
         from review_ui import ReviewDialog

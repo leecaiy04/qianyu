@@ -57,6 +57,63 @@ class ReviewOptions(Ui.QDialog):
         self.resize(410, 140)
 
 
+class RuleManager(Ui.QDialog):
+    def __init__(self, parent, tags, rules, counts):
+        super().__init__(parent)
+        self.setWindowTitle('文件名规则')
+        self.resize(590,420)
+        layout = Ui.QVBoxLayout(self)
+        self.search = Ui.QLineEdit()
+        self.search.setPlaceholderText('筛选标签或关键词')
+        self.search.addAction(icon('search'),Ui.QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        self.entries = Ui.QListView()
+        self.entries.setEditTriggers(Ui.QAbstractItemView.NoEditTriggers)
+        self.entries.setUniformItemSizes(True)
+        self.entries.setStyleSheet('QListView::item {padding:7px 6px;border-radius:5px;}'
+                                   'QListView::item:selected {background:#d9efeb;color:#006c60;}')
+        self.entries.setTextElideMode(Qt.ElideMiddle)
+        model = Core.QStringListModel(self.entries)
+        self.entries.setModel(model)
+        labels = []
+        for key in sorted(tags,key=lambda k:(str(k) not in rules,not counts.get(k),tag_path(tags[k]))):
+            words = rules.get(str(key),())
+            state = '、'.join(words) if words else '未启用'
+            title = '%s    ·    %s' % (tag_path(tags[key]),state)
+            if counts.get(key):
+                title += '    ·    本机贴标 %d 项' % counts[key]
+            labels.append((key,title,title.casefold()))
+        layout.addWidget(self.search)
+        layout.addWidget(self.entries)
+        close = Ui.QPushButton('关闭')
+        close.clicked.connect(self.reject)
+        self.disable = button('x','停用规则并保留已贴标签',lambda:self.done(2),'停用')
+        self.history = button('tags','复核本机规则贴标',lambda:self.done(3),'查看贴标')
+        self.edit = button('file-text','编辑文件名关键词',self.accept,'编辑规则',True)
+        layout.addLayout(line(close,None,self.disable,self.history,self.edit))
+        for control in self.findChildren(Ui.QPushButton):
+            control.setAutoDefault(False)
+        def update():
+            key = self.selected_key()
+            self.edit.setEnabled(key is not None)
+            self.disable.setEnabled(str(key) in rules)
+            self.history.setEnabled(bool(counts.get(key)))
+        def narrow(text):
+            words = text.casefold().split()
+            self.visible = [(key,title) for key,title,search in labels if all(w in search for w in words)]
+            model.setStringList([title for key,title in self.visible])
+            self.entries.setCurrentIndex(model.index(0))
+            update()
+        self.entries.selectionModel().currentChanged.connect(update)
+        self.entries.activated.connect(self.accept)
+        self.search.textChanged.connect(narrow)
+        narrow('')
+
+    def selected_key(self):
+        index = self.entries.currentIndex()
+        return self.visible[index.row()][0] if index.isValid() and index.row() < len(self.visible) else None
+
+
 class Changes(Core.QAbstractTableModel):
     countChanged = Core.pyqtSignal()
 
@@ -144,12 +201,17 @@ class Changes(Core.QAbstractTableModel):
 class ReviewDialog(Ui.QDialog):
     def __init__(self, parent, review):
         super().__init__(parent)
-        self.setWindowTitle('贴标预览')
+        self.setWindowTitle('移除本机规则贴标' if review.removing else
+                            ('文件名规则预览' if review.rule else '贴标预览'))
         available = Ui.QApplication.primaryScreen().availableGeometry()
         self.resize(min(940, available.width()-32), min(570, available.height()-60))
         self.model = Changes(review, self)
         layout = Ui.QVBoxLayout(self)
         heading = Ui.QLabel(review.summary())
+        heading.setTextFormat(Qt.PlainText)
+        if review.rule:
+            title = next(tag_path(tag) for tag in review.definitions.values() if tag.get('id') == review.rule.key)
+            heading.setText('「%s」 · %d 个关键词\n%s' % (title,len(review.rule.words),review.summary()))
         heading.setWordWrap(True)
         heading.setStyleSheet('font-size:15px;font-weight:600;')
         layout.addWidget(heading)
@@ -159,6 +221,8 @@ class ReviewDialog(Ui.QDialog):
         self.search.setClearButtonEnabled(True)
         self.kind = Ui.QComboBox()
         self.kind.addItems(['所有定义', '已有标签', '新建标签'])
+        if review.rule or review.removing:
+            self.kind.hide()
         self.only_checked = Ui.QCheckBox('只看已勾选')
         self.select_all = button('check', '勾选当前可见项', lambda: self.model.mark(True), '勾选可见项')
         self.clear = button('x', '取消可见项的勾选', lambda: self.model.mark(False))
@@ -193,8 +257,14 @@ class ReviewDialog(Ui.QDialog):
         self.total = Ui.QLabel()
         cancel = Ui.QPushButton('取消')
         cancel.clicked.connect(self.reject)
-        self.apply = button('check', '应用全部勾选项', self.accept, '应用勾选项', True)
-        layout.addLayout(line(self.total, None, cancel, self.apply))
+        action = '移除勾选项' if review.removing else ('保存并贴标' if review.rule else '应用勾选项')
+        self.apply = button('check', action, self.accept, action, True)
+        bottom = line(self.total,None,cancel)
+        if review.rule:
+            self.save_only = button('file-text','只保存规则，保留当前文件的标签',lambda:self.done(2),'只保存规则')
+            bottom.addWidget(self.save_only)
+        bottom.addWidget(self.apply)
+        layout.addLayout(bottom)
         for control in self.findChildren(Ui.QPushButton):
             control.setAutoDefault(False)
         self.model.countChanged.connect(self.update_total)
@@ -222,3 +292,5 @@ class ReviewDialog(Ui.QDialog):
         self.select_all.setEnabled(bool(size) and not self.only_checked.isChecked())
         self.clear.setEnabled(bool(size))
         self.apply.setEnabled(bool(checked))
+        if self.model.review.rule:
+            self.save_only.setEnabled(not checked)

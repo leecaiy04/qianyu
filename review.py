@@ -8,10 +8,10 @@ from pathlib import Path
 from typing import NamedTuple
 
 from ai_client import new_api
-from cloud import checkpoint
+from cloud import checkpoint, split_batches
 from documents import available_path
 from extensions import rank_tags
-from library import filename_dates, tag_path, time_field
+from library import FilenameRules, directory_id, filename_dates, tag_path, time_field
 from prepare_import import check, match_plan, validate_plan
 
 
@@ -25,6 +25,12 @@ class Change(NamedTuple):
     reason: str
 
 
+class RuleEdit(NamedTuple):
+    key: int
+    previous: tuple
+    words: tuple
+
+
 class Review:
     def __init__(self, tags):
         self.definitions = {tag['name'].casefold(): dict(tag) for tag in tags.values()}
@@ -34,6 +40,9 @@ class Review:
         self.existing = 0
         self.scanned = 0
         self.requests = 0
+        self.rule = None
+        self.origins = {}
+        self.removing = False
 
     def add(self, row, proposal, reason):
         name = proposal['name'].casefold()
@@ -46,6 +55,8 @@ class Review:
         self.changes.append(Change(row['path'], name, reason))
 
     def summary(self):
+        if self.removing:
+            return '本机文件名规则贴标 · 可移除 %d 项' % len(self.changes)
         parts = ['核对 %d 个文件' % self.scanned, '可新增 %d 项' % len(self.changes),
                  '已贴或继承 %d 项' % self.existing]
         if self.requests:
@@ -53,6 +64,59 @@ class Review:
         if self.warnings:
             parts.append('需留意 %d 项' % len(self.warnings))
         return '  ·  '.join(parts)
+
+
+def rule_review(rows, tags, key, previous, words, stop=lambda:False):
+    result = Review(tags)
+    words = sorted({word.strip().casefold() for word in words if word.strip()})
+    result.rule = RuleEdit(key,tuple(previous),tuple(words))
+    if not words:
+        return result
+    # Leave space for a previous journal record name even when not syncing yet.
+    next(split_batches([[['rule',tags[key]['name']],words,'0'*122]]))
+    matcher = FilenameRules({key:words})
+    for row in rows:
+        if stop():
+            return
+        if row['missing']:
+            continue
+        result.scanned += 1
+        word = matcher.match(row['name']).get(key)
+        if word:
+            if len(result.changes) == MAX_SUGGESTIONS:
+                result.warnings.append('仅预览前 5 万条。后续可在文件名规则中再次预览剩余文件。')
+                break
+            result.add(row,tags[key],'文件名 · ' + word)
+            if key not in row['tags']:
+                result.origins[row['path']] = word
+    return result
+
+
+def rule_counts(database, stop):
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
+        db.set_progress_handler(lambda:int(stop()),1000)
+        return dict(db.execute('''SELECT tag,count(*) FROM rule_links JOIN files ON files.id=rule_links.file
+                                  WHERE missing=0 GROUP BY tag'''))
+
+
+def rule_removals(database, tags, key, stop=lambda:False):
+    result = Review(tags)
+    result.removing = True
+    with closing(sqlite3.connect(database.as_uri()+'?mode=ro', uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        query = '''SELECT files.id,path,size,modified,note,word,rule_links.id AS origin
+            FROM rule_links JOIN files ON files.id=rule_links.file
+            WHERE tag=? AND missing=0 ORDER BY rule_links.id'''
+        for row in db.execute(query,(key,)):
+            if stop():
+                return
+            if len(result.changes) == MAX_SUGGESTIONS:
+                result.warnings.append('仅显示前 5 万条，移除后可再次打开。')
+                break
+            result.scanned += 1
+            result.origins[row['path']] = row['origin']
+            result.add(dict(row,tags=()),tags[key],'原命中词 · ' + row['word'])
+    return result
 
 
 def load_plan(path):
@@ -184,9 +248,11 @@ def remote_review(rows, tags, database, address, model, token, send_text, stop, 
 
 def apply_review(library, review, selected):
     chosen = [review.changes[i] for i in sorted(set(selected))]
-    check(chosen, '请先勾选要添加的标签。')
+    check(chosen or review.rule, '请先勾选要处理的标签。')
     paths = {item.path for item in chosen}
     stale = '文件或标签已变更，请刷新后重新预览。'
+    identity = library.root_identity()
+    check(not identity or identity == directory_id(library.root), '资料库挂载已改变，请先按 F5 核对。')
     for path in paths:
         file = available_path(library.root, dict(path=path, missing=False), explicit=True)
         info = file.stat()
@@ -196,7 +262,21 @@ def apply_review(library, review, selected):
     db = library.db
     with db:
         db.execute('BEGIN IMMEDIATE')
+        check(not identity or identity == directory_id(library.root), stale)
         current = {t['name'].casefold(): t for t in library.tags().values()}
+        if review.rule:
+            key, previous, words = review.rule
+            rules = library.option('rules',{})
+            label = next((name for name,tag in review.definitions.items() if tag.get('id') == key),None)
+            check(label and current.get(label) == review.definitions[label], stale)
+            check(tuple(rules.get(str(key),())) == previous,'规则已改变，请重新预览。')
+            if words:
+                rules[str(key)] = list(words)
+            else:
+                rules.pop(str(key),None)
+            library.set_option('rules',rules)
+            if not chosen:
+                return '已保存规则，现有文件未变更' if words else '已停用规则，原有标签保留'
         keys = {}
         for name in sorted({item.label for item in chosen}):
             tag = review.definitions[name]
@@ -221,9 +301,23 @@ def apply_review(library, review, selected):
                 check(actual and tuple(actual) == review.files[path], stale)
                 verified.add(path)
             key = keys[item.label]
+            if review.removing:
+                source = db.execute('SELECT id FROM rule_links WHERE file=? AND tag=?',(file_id,key)).fetchone()
+                check(source and source[0] == review.origins[path], '关联来源已改变，请重新预览。')
+                db.execute('INSERT INTO undo_links VALUES(?,?,0)',(file_id,key))
+                continue
             if folders:
                 check(not any(key in folders.get(p.as_posix(), ()) for p in Path(path).parents), stale)
             inserted = db.execute('INSERT OR IGNORE INTO links VALUES(?,?)', (file_id, key))
             check(inserted.rowcount == 1, stale)
             db.execute('INSERT INTO undo_links VALUES(?,?,1)', (file_id, key))
+            if review.rule:
+                db.execute('INSERT INTO rule_links(file,tag,word) VALUES(?,?,?)',
+                           (file_id,key,review.origins[path]))
+        if review.removing:
+            library.remember_rule_links()
+            db.execute('DELETE FROM links WHERE (file,tag) IN (SELECT file,tag FROM undo_links WHERE added=0)')
+            return '已移除 %d 项本机规则贴标，目录继承保留' % len(chosen)
+        if review.rule:
+            return '已保存规则，并为 %d 个文件贴标' % len(paths)
     return '已为 %d 个文件添加 %d 项标签' % (len(paths), len(chosen))

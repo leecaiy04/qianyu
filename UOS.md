@@ -1,4 +1,4 @@
-# 签屿 1.9.2 统信 UOS 安装与升级
+# 签屿 1.9.3 统信 UOS 安装与升级
 
 在文件管理器打开安装包所在目录，右键选择「在终端中打开」。以下命令需要有安装权限的账号。先检查系统架构和运行库。
 
@@ -7,7 +7,7 @@ dpkg --print-architecture
 getconf GNU_LIBC_VERSION
 ```
 
-普通包 `qianyu_1.9.2_all.deb` 体积小，适合能使用官方软件源的电脑。独立包 `qianyu_1.9.2_amd64.deb` 适用于 amd64、glibc 2.28 及以上的 UOS 桌面。arm64、loongarch64 等架构请使用普通包并确认依赖可用。
+普通包 `qianyu_1.9.3_all.deb` 体积小，适合能使用官方软件源的电脑。独立包 `qianyu_1.9.3_amd64.deb` 适用于 amd64、glibc 2.28 及以上的 UOS 桌面。arm64、loongarch64 等架构请使用普通包并确认依赖可用。
 
 ## 普通包首次配置
 
@@ -33,7 +33,7 @@ sudo apt install python3 python3-pyqt5 python3-pyqt5.qtsvg python3-cryptography 
 4. 安装后从启动器打开「签屿」，或在终端执行最后一行。
 
 ```sh
-sudo apt install ./qianyu_1.9.2_all.deb
+sudo apt install ./qianyu_1.9.3_all.deb
 qianyu
 ```
 
@@ -42,8 +42,8 @@ qianyu
 独立包自带 Python、PyQt5 和 cryptography，不修改系统 Python。仍使用系统图形库。离线安装前先模拟安装，确认不需要额外下载且没有依赖错误。
 
 ```sh
-apt -s install ./qianyu_1.9.2_amd64.deb
-sudo apt install ./qianyu_1.9.2_amd64.deb
+apt -s install ./qianyu_1.9.3_amd64.deb
+sudo apt install ./qianyu_1.9.3_amd64.deb
 ```
 
 ## 可选的本机图片识字
@@ -59,7 +59,7 @@ tesseract --list-langs
 
 ## 升级与排错
 
-- 先退出签屿。两种包都叫 `qianyu`，新版本只需用对应的安装命令并换成新文件名，无需卸载或重建资料库。同版本切换可用 `sudo apt install --reinstall ./qianyu_1.9.2_amd64.deb`。用 `dpkg-query -W qianyu` 核对版本。
+- 先退出签屿。两种包都叫 `qianyu`，新版本只需用对应的安装命令并换成新文件名，无需卸载或重建资料库。同版本切换可用 `sudo apt install --reinstall ./qianyu_1.9.3_amd64.deb`。用 `dpkg-query -W qianyu` 核对版本。
 - 提示找不到 python3-cryptography 或候选版本为「无」时，检查 UOS 官方软件源授权及网络，联系管理员恢复本机版本对应的软件源，或在符合要求的 amd64 电脑上改用独立包。不要混用其他发行版软件源或使用 sudo pip 覆盖系统 Python。
 - 若之前用 dpkg 安装中断，可先运行 `apt -s --fix-broken install` 查看修复计划，确认不会移除需要的软件后再执行 `sudo apt --fix-broken install`。
 - 提示安装包路径无效时执行 `ls *.deb`，核对文件名并保留命令中的 `./`。若系统策略禁止第三方软件安装，请联系管理员。

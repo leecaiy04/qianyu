@@ -17,7 +17,8 @@ from library import COLORS, TYPES, Library, ScanConfirmation, export_csv, filter
 from library import inline_tags, related_tags, date_span, time_field
 from jobs import Channel
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review, request_tags
-from review_ui import ReviewDialog, ReviewOptions
+from review import rule_counts, rule_removals, rule_review
+from review_ui import ReviewDialog, ReviewOptions, RuleManager
 from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
 from documents import (IMAGES, available_path, clear_documents, duplicates, extract, index_documents,
@@ -1149,36 +1150,50 @@ class Window(Ui.QMainWindow):
         for path, in self.library.db.execute('SELECT path FROM folders WHERE tag=? ORDER BY path',(key,)):
             folders.addAction('移除 · '+path,lambda checked=False,name=path:self.set_folder_tag(key,name))
         menu.addAction('设置文件名规则…', lambda: self.rule(key)).setEnabled(idle)
+        if self.library.db.execute('SELECT 1 FROM rule_links WHERE tag=? LIMIT 1',(key,)).fetchone():
+            menu.addAction('查看本机规则贴标…',lambda:self.review_rule_links(key)).setEnabled(idle)
         menu.addAction('合并到其他标签…', lambda: self.combine(key)).setEnabled(len(self.tags)>1 and idle)
         menu.addAction('批量替换标签名…', self.rename_many)
         menu.addAction('删除标签', lambda: self.delete_tag(key)).setEnabled(idle)
         menu.exec_(self.tag_list.viewport().mapToGlobal(point))
         menu.deleteLater()
 
-    def rule(self, key):
-        rules = self.library.option('rules', {})
-        name = self.tags[key]['name']
-        text, accepted = Ui.QInputDialog.getMultiLineText(self, '自动贴标 · ' + name,
-            '文件名包含任一关键词（每行一个，清空停用）', '\n'.join(rules.get(str(key), [])))
-        if not accepted:
-            return
-        words = sorted({word.strip().casefold() for word in text.splitlines() if word.strip()})
+    def manage_rules(self):
+        def manage(counts):
+            dialog = RuleManager(self,self.tags,self.library.option('rules',{}),counts)
+            try:
+                action = dialog.exec_()
+                key = dialog.selected_key()
+            finally:
+                dialog.deleteLater()
+            if key is not None and action in (1,2):
+                self.rule(key,disable=action==2)
+            elif key is not None and action == 3:
+                self.review_rule_links(key)
+        database = self.library.database
+        self.run_tool('读取本机规则',lambda stop:rule_counts(database,stop),manage)
+
+    def review_rule_links(self,key):
+        database, tags = self.library.database,self.tags
+        self.run_tool('读取规则贴标',lambda stop:rule_removals(database,tags,key,stop),self.review_batch)
+
+    def rule(self, key, disable=False):
+        previous = self.library.option('rules', {}).get(str(key),[])
+        name = tag_path(self.tags[key])
+        words = []
+        if not disable:
+            text, accepted = Ui.QInputDialog.getMultiLineText(self,'文件名规则 · ' + name,
+                '包含任一关键词（每行一个，清空停用）','\n'.join(previous))
+            if not accepted:
+                return
+            words = [word for word in text.splitlines() if word.strip()]
+        rows,tags = self.rows,self.tags
         if not words:
-            rules.pop(str(key), None)
-            self.library.configure('rules', rules)
-            self.cloud.changed()
+            if previous and self.confirm('停用「%s」的文件名规则？已有标签保留，开启规则同步后会同步此变更。' % name):
+                review = rule_review((),tags,key,previous,())
+                self.metadata('停用规则',lambda lib:apply_review(lib,review,()),keep_undo=True)
             return
-        matches = [row for row in self.rows if not row['missing'] and key not in row['tags']
-                   and any(word in row['name'].casefold() for word in words)]
-        if self.confirm('为现有 %d 个匹配文件添加「%s」，并对后续新增或变更的文件生效？' % (len(matches),name)):
-            rules[str(key)] = words
-
-            def apply(library):
-                with library.db:
-                    library.set_option('rules', rules)
-                    library.apply_rules({str(key):words}, (row['path'] for row in matches))
-
-            self.metadata('应用规则',apply)
+        self.run_tool('核对文件名规则',lambda stop:rule_review(rows,tags,key,previous,words,stop),self.review_batch)
 
     def combine(self, key):
         choices = {tag['name']: other for other, tag in self.tags.items() if other != key}
@@ -1614,19 +1629,30 @@ class Window(Ui.QMainWindow):
             rows, tags, database, address, model, token, send_text, stop, self.progress.emit), self.review_batch)
 
     def review_batch(self, review):
-        if not review.changes and not review.warnings:
+        if not review.changes and not review.warnings and not review.rule:
             self.statusBar().showMessage(review.summary(), 8000)
             return
         dialog = ReviewDialog(self, review)
         try:
-            while dialog.exec_():
-                chosen = dialog.model.checked.copy()
+            while True:
+                action = dialog.exec_()
+                if not action:
+                    break
+                chosen = set() if review.rule and action == 2 else dialog.model.checked.copy()
                 hidden = len(chosen.difference(dialog.model.visible))
                 count = len({review.changes[i].path for i in chosen})
                 detail = '其中 %d 项被当前筛选隐藏。' % hidden if hidden else ''
-                if self.confirm('向 %d 个文件添加 %d 项标签？%s应用前将创建本机恢复点。'
-                                '已启用同步的资料库会发送变更。' % (count, len(chosen), detail)):
-                    self.metadata('确认推荐', lambda library: apply_review(library, review, chosen),
+                title = '确认推荐'
+                prompt = '向 %d 个文件添加 %d 项标签？' % (count,len(chosen))
+                if review.rule:
+                    title = '保存规则'
+                    prompt = ('保存规则并给 %d 个文件贴标？' % count if count else '只保存规则，保留现有文件的标签？')
+                    prompt += '后续新增或有变更的匹配文件会自动贴标。'
+                elif review.removing:
+                    title = '移除规则贴标'
+                    prompt = '移除勾选的 %d 项本机规则贴标？保留目录继承。未停用的规则可能在文件变化后再次贴标。' % count
+                if self.confirm(prompt + detail + '应用前将创建本机恢复点。已启用同步的项目会发送变更。'):
+                    self.metadata(title, lambda library: apply_review(library, review, chosen),
                                   keep_undo=True)
                     break
         finally:
@@ -2022,6 +2048,7 @@ class Window(Ui.QMainWindow):
         idle = not self.worker and not self.tool_job.current
         menu.addAction(icon('refresh-cw'),'刷新子目录…', self.refresh_folder).setEnabled(idle)
         menu.addAction('批量推荐标签…', self.batch_suggest).setEnabled(idle and bool(self.model.rows) and self.view != 3)
+        menu.addAction('文件名规则…',self.manage_rules).setEnabled(idle and bool(self.tags))
         menu.addAction('预览 Codex 目录计划…', self.import_plan).setEnabled(idle)
         body = menu.addMenu('正文检索')
         menu.addAction('撤销上次贴标',self.undo_tags).setEnabled(idle and bool(
