@@ -63,6 +63,7 @@ class SyncTest {
                 plan.run(db,model,10,false) { _,_ -> }
                 check(plan.requests==24 && plan.proposed==231 && plan.skipped==0)
                 check(plan.page(0).size==100 && plan.page(200).size==31)
+                check(plan.page(100).first().path==rows[100].path)
                 check(db.pending()==before && db.search("",false,0,label="甲").isEmpty())
                 plan.apply(db) { it!=100 }
                 check(db.pending()==before+3)
@@ -71,6 +72,7 @@ class SyncTest {
                 check(db.entriesByPath(listOf(rows[1].path),emptyMap()).single().tags==setOf("乙"))
                 check(db.entriesByPath(listOf(rows[100].path),emptyMap()).single().tags.isEmpty())
                 check(db.search("",false,0,filter="未贴标").size==3)
+                check(db.entriesByPath(listOf(rows[230].path),emptyMap()).single().tags==setOf("甲"))
             }
         }
     }

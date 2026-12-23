@@ -355,7 +355,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         val rules=folders()
         val defined=mutableSetOf<String>()
         val stale="文件或标签已变化，请重新推荐。此次未做修改"
-        // Keep a file's suggestions together and bound the size of each sync record.
+        // Re-read file state for each block, including files spanning two blocks.
         for (group in chosen.chunked(100)) {
             val files=entriesByPath(group.map { it.path },rules).associateBy { it.path }
             val changes=JSONArray()

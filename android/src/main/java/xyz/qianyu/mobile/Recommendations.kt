@@ -69,8 +69,8 @@ class RecommendationPlan(context: Context,val account: String,val labels: Map<St
             skipped+=batch.size-answers.size
             db.beginTransaction()
             try {
-                for ((id,tags) in answers) for (tag in tags) {
-                    db.execSQL("INSERT INTO results(number,tag) VALUES(?,?)",arrayOf(id.drop(1).toInt(),tag))
+                for (entry in batch) for (tag in answers[entry.id].orEmpty()) {
+                    db.execSQL("INSERT INTO results(number,tag) VALUES(?,?)",arrayOf(entry.id.drop(1).toInt(),tag))
                     proposed++
                 }
                 db.setTransactionSuccessful()
