@@ -150,7 +150,7 @@ class Desktop(unittest.TestCase):
         rows.extend([dict(path='甲/直接文件',missing=False,tags=[1]),
                      dict(path='甲二/其他',missing=False,tags=[]),dict(path='甲/失联',missing=True,tags=[])])
         for selection in (0,1,21):
-            dialog = ReviewOptions(self.window,rows[:selection],rows[:22],rows,root,True)
+            dialog = ReviewOptions(self.window,rows[:selection],rows[:22],rows,root/'甲'/'..',True)
             self.assertEqual(dialog.scope.currentIndex(),0 if selection else 1)
             self.assertTrue(dialog.start.isEnabled())
             self.assertFalse(dialog.text.isChecked())
@@ -169,6 +169,11 @@ class Desktop(unittest.TestCase):
             self.assertIn('3 次请求',dialog.hint.text())
             dialog.batch.setValue(5)
             self.assertIn('5 次请求',dialog.hint.text())
+            with patch.object(Ui.QFileDialog,'getExistingDirectory',return_value=str(root.parent)):
+                dialog.browse.click()
+            self.assertFalse(dialog.rows)
+            self.assertFalse(dialog.start.isEnabled())
+            self.assertIn('当前资料库内',dialog.hint.text())
             dialog.scope.setCurrentIndex(3)
             self.assertEqual(len(dialog.rows),26)
             dialog.close()

@@ -77,9 +77,13 @@ class ReviewOptions(Ui.QDialog):
         if not chosen:
             return
         try:
-            relative = Path(chosen).resolve().relative_to(self.root).as_posix()
-        except ValueError:
-            Ui.QMessageBox.warning(self,'范围无效','请选择当前资料库内的文件夹。')
+            relative = Path(chosen).resolve().relative_to(self.root.resolve()).as_posix()
+        except (ValueError,OSError,RuntimeError):
+            self.folder.clear()
+            self.folder.setToolTip('')
+            self.sources[2] = []
+            self.change()
+            self.hint.setText('请选择当前资料库内的文件夹')
             return
         if relative == '.':
             self.scope.setCurrentIndex(3)
