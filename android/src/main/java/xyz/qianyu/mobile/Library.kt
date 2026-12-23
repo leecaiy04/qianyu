@@ -34,6 +34,10 @@ data class Entry(val path: String, val uri: String = "", val tags: Set<String> =
     val folder get() = if (uri.isEmpty()) directory else directory.substringAfter('/',"")
 }
 
+data class FileScope(val query: String="",val starred: Boolean=false,val filter: String="",
+                     val label: String?=null,val directory: String="",val period: TagPeriod?=null,
+                     val untagged: Boolean=false)
+
 class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
@@ -238,6 +242,28 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
     fun search(query: String, starred: Boolean, offset: Int, filter: String="", label: String?=null, directory: String="",
                period: TagPeriod?=null, cachedLabels: Collection<Label>?=null,
                cachedRules: Map<String,Set<String>>?=null): List<Entry> {
+        val (where,args)=conditions(FileScope(query,starred,filter,label,directory,period),cachedLabels)
+        return entries("WHERE $where ORDER BY path LIMIT 101 OFFSET ?",args+offset.toString(),cachedRules)
+    }
+
+    fun matchingPaths(scope: FileScope, signal: CancellationSignal, accept: (String,String)->Unit) {
+        val (where,args)=conditions(scope,null)
+        readableDatabase.rawQuery("SELECT path,uri FROM files f WHERE $where ORDER BY path",
+            args.toTypedArray(),signal).use { rows ->
+            while (rows.moveToNext()) {
+                signal.throwIfCanceled()
+                accept(rows.getString(0),rows.getString(1))
+            }
+        }
+    }
+
+    fun entriesByPath(paths: List<String>,rules: Map<String,Set<String>>): List<Entry> {
+        require(paths.size in 1..100)
+        return entries("WHERE path IN (${paths.joinToString(",") { "?" }})",paths,rules)
+    }
+
+    private fun conditions(scope: FileScope, cachedLabels: Collection<Label>?): Pair<String,List<String>> {
+        val (query,starred,filter,label,directory,period,untagged)=scope
         val args = mutableListOf<String>()
         val where = StringBuilder("1")
         if (directory.isNotEmpty()) {
@@ -246,12 +272,14 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
         if (starred) where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='star' AND value IS NOT NULL)")
         if (filter=="有备注") where.append(" AND EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='note' AND value IS NOT NULL)")
-        if (filter=="未贴标" || label!=null) {
-            val match=if (label==null) "" else " AND tag=?"
-            where.append(if (label==null) " AND NOT (" else " AND (")
-            where.append("""EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL $match)
-                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 $match))""")
-            if (label!=null) args.addAll(listOf(label,label))
+        if (filter=="未贴标" || untagged) {
+            where.append(""" AND NOT (EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL)
+                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1))""")
+        }
+        if (label!=null) {
+            where.append(""" AND (EXISTS(SELECT 1 FROM state WHERE path=f.path AND kind='link' AND value IS NOT NULL AND tag=?)
+                OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND tag=?))""")
+            args.addAll(listOf(label,label))
         }
         val definitions by lazy { cachedLabels ?: catalog() }
         fun matchLabels(matches: List<Label>, exclude: Boolean) {
@@ -263,7 +291,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
         if (period!=null) {
             val matches=definitions.filter { period.matches(it) }
-            if (matches.isEmpty()) return emptyList()
+            if (matches.isEmpty()) return "0" to emptyList()
             matchLabels(matches,false)
         }
         for (word in query.split(Regex("\\s+")).filter { it.isNotBlank() }.take(12)) {
@@ -279,7 +307,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                         }
                 }
                 if (matches.isEmpty()) {
-                    if (key=="tag") return emptyList()
+                    if (key=="tag") return "0" to emptyList()
                     continue
                 }
                 matchLabels(matches,key=="-tag")
@@ -290,11 +318,15 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                 OR EXISTS(SELECT 1 FROM folders WHERE instr(f.path,prefix)=1 AND instr(lower(tag),lower(?))))""")
             args.addAll(listOf(word,word,word,word))
         }
+        return where.toString() to args
+    }
+
+    private fun entries(clause: String,args: List<String>,cachedRules: Map<String,Set<String>>?): List<Entry> {
         val results = mutableListOf<Entry>()
         val sql = """SELECT f.path,f.uri,s.kind,s.tag,s.value FROM
-            (SELECT * FROM files f WHERE $where ORDER BY path LIMIT 101 OFFSET ?) f
+            (SELECT * FROM files f $clause) f
             LEFT JOIN state s ON s.path=f.path AND s.value IS NOT NULL ORDER BY f.path"""
-        readableDatabase.rawQuery(sql,(args + offset.toString()).toTypedArray()).use { rows ->
+        readableDatabase.rawQuery(sql,args.toTypedArray()).use { rows ->
             while (rows.moveToNext()) {
                 val path = rows.getString(0)
                 if (results.lastOrNull()?.path != path) results.add(Entry(path,rows.getString(1)))
@@ -317,6 +349,34 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
 
     private fun stamp(path: String, kind: String, tag: String) =
         scalar("SELECT stamp FROM state WHERE path=? AND kind=? AND tag=?",path,kind,tag) ?: ""
+
+    fun applyRecommendations(chosen: Sequence<Proposal>, labels: Map<String,Label>) = transaction {
+        val current=catalog().associateBy { it.name }
+        val rules=folders()
+        val defined=mutableSetOf<String>()
+        val stale="文件或标签已变化，请重新推荐。此次未做修改"
+        // Keep a file's suggestions together and bound the size of each sync record.
+        for (group in chosen.chunked(100)) {
+            val files=entriesByPath(group.map { it.path },rules).associateBy { it.path }
+            val changes=JSONArray()
+            for ((path,items) in group.groupBy { it.path }) {
+                val file=requireNotNull(files[path]) { stale }
+                require(file.uri==items.first().uri && file.tags.size+items.size<=128) { stale }
+                for (item in items) {
+                    val name=item.tag
+                    require(current[name]!=null && current[name]==labels[name] &&
+                        name !in file.tags && name !in file.inherited) { stale }
+                    if (defined.add(name) && scalar("SELECT value FROM state WHERE path=? AND kind='tag'",name)==null)
+                        changes.put(JSONArray().put(JSONArray().put("tag").put(name))
+                            .put(JSONArray().put("").put("blue").put("")).put(stamp(name,"tag","")))
+                    changes.put(JSONArray().put(JSONArray().put("link").put(path).put(name))
+                        .put(true).put(stamp(path,"link",name)))
+                }
+            }
+            require(changes.toString().toByteArray().size<=16*1024*1024) { "同步记录过大，未做修改" }
+            commitChanges(changes)
+        }
+    }
 
     fun batch(entries: List<Entry>, tag: String, add: Boolean) {
         require(entries.size in 1..100 && tag.isNotBlank() && tag.length<=120) { "请选择文件并填写有效标签" }

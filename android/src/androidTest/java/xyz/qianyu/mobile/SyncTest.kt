@@ -10,6 +10,9 @@ import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
 import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
@@ -18,6 +21,90 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    private fun testGateway(answer: (JSONArray)->JSONArray): RecommendationGateway {
+        val mock=OkHttpClient.Builder().addInterceptor { chain ->
+            val bytes=Buffer()
+            checkNotNull(chain.request().body).writeTo(bytes)
+            val prompt=JSONObject(bytes.readUtf8()).getJSONArray("messages").getJSONObject(1).getString("content")
+            val result=answer(JSONObject(prompt).getJSONArray("files"))
+            val content=JSONObject().put("content",JSONObject().put("results",result).toString())
+            val body=JSONObject().put("choices",JSONArray().put(JSONObject().put("message",content)))
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).code(200).message("ok")
+                .body(body.toString().toResponseBody()).build()
+        }
+        return RecommendationGateway("https://example.invalid","test","test",mock)
+    }
+
+    @Test fun allPagesAndReview() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("ai-all.db")
+        Library(context,"ai-all").use { db ->
+            val rows=List(231) { Entry("资料/${it.toString().padStart(3,'0')}/通知.txt") }
+            db.index((rows+Entry("资料二/通知.txt")+Entry("资料/排除.txt")).asSequence(),true)
+            db.saveLabel(null,Label("甲"))
+            db.saveLabel(null,Label("乙"))
+            db.edit(rows[0],emptySet(),"仅本地备注",true)
+            val before=db.pending()
+            val catalog=db.catalog().associateBy { it.name }
+            val model=testGateway { files ->
+                val answers=JSONArray()
+                for (i in files.length()-1 downTo 0) {
+                    val item=files.getJSONObject(i)
+                    check(item.length()==3 && item.getString("filename")=="通知.txt")
+                    val id=item.getString("id")
+                    val name=if (id.drop(1).toInt()%2==1) "甲" else "乙"
+                    answers.put(JSONObject().put("id",id).put("tags",JSONArray(listOf(name,name,"未知"))))
+                }
+                answers
+            }
+            RecommendationPlan(context,db.account,catalog).use { plan ->
+                plan.prepare(db,FileScope(query="通知",directory="资料",untagged=true),null,CancellationSignal())
+                check(plan.count==231)
+                plan.run(db,model,10,false) { _,_ -> }
+                check(plan.requests==24 && plan.proposed==231 && plan.skipped==0)
+                check(plan.page(0).size==100 && plan.page(200).size==31)
+                check(db.pending()==before && db.search("",false,0,label="甲").isEmpty())
+                plan.apply(db) { it!=100 }
+                check(db.pending()==before+3)
+                val first=db.search("",true,0).single()
+                check(first.tags==setOf("甲") && first.note=="仅本地备注")
+                check(db.entriesByPath(listOf(rows[1].path),emptyMap()).single().tags==setOf("乙"))
+                check(db.entriesByPath(listOf(rows[100].path),emptyMap()).single().tags.isEmpty())
+                check(db.search("",false,0,filter="未贴标").size==3)
+            }
+        }
+    }
+
+    @Test fun invalidIdsStopAndStalePreview() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("ai-invalid.db")
+        Library(context,"ai-invalid").use { db ->
+            val rows=List(44) { Entry("目录/$it.txt") }
+            db.index(rows.asSequence(),true)
+            db.saveLabel(null,Label("合同"))
+            val catalog=db.catalog().associateBy { it.name }
+            val model=testGateway {
+                JSONArray("""[{"id":"f9","tags":["合同"]},{"id":"f1","tags":["合同"]},
+                    {"id":"f1","tags":[]},{"id":"f2","tags":["合同"]},{"id":"f999","tags":["合同"]}]""")
+            }
+            RecommendationPlan(context,db.account,catalog).use { plan ->
+                plan.prepare(db,FileScope(),rows,CancellationSignal())
+                plan.run(db,model,10,false) { _,n -> if (n==1) model.stop() }
+                check(plan.requests==1 && plan.proposed==2 && plan.skipped==8)
+                check(plan.page(0).map { it.path }.toSet()==setOf(rows[1].path,rows[8].path))
+                db.setFolder("目录",setOf("合同"))
+                check(runCatching { plan.apply(db) { true } }.isFailure)
+                check(db.search("",false,0).all { it.tags.isEmpty() })
+            }
+            db.setFolder("目录",emptySet())
+            RecommendationPlan(context,db.account,catalog).use { plan ->
+                plan.prepare(db,FileScope(),null,CancellationSignal())
+                plan.run(db,testGateway { JSONArray() },5,false) { _,_ -> }
+                check(plan.requests==3 && plan.failures==3 && plan.proposed==0)
+            }
+        }
+    }
+
     @Test fun modelListAndHelp() {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         val help=context.assets.open("help.txt").bufferedReader().use { it.readText() }

@@ -70,7 +70,7 @@ jobs:
             adb install android/build/outputs/apk/debug/*.apk
             adb install -t android/build/outputs/apk/androidTest/debug/*.apk
             adb shell am instrument -w xyz.qianyu.mobile.test/androidx.test.runner.AndroidJUnitRunner | tee "$RUNNER_TEMP/results"
-            grep -F 'OK (20 tests)' "$RUNNER_TEMP/results"
+            grep -F 'OK (22 tests)' "$RUNNER_TEMP/results"
             adb exec-out run-as xyz.qianyu.mobile cat files/name > dist/name
             adb exec-out run-as xyz.qianyu.mobile cat files/body > dist/body
       - name: Verify mobile batch on desktop

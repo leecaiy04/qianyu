@@ -239,7 +239,7 @@ class MainActivity : Activity() {
         }.show()
     }
 
-    private fun chooseDirectory(parent: String) {
+    private fun chooseDirectory(parent: String, choose: (String)->Unit={ directory=it; reload.run() }) {
         val selected=account
         val loading=AlertDialog.Builder(this).setMessage("读取目录…").setNegativeButton("取消",null).show()
         worker.execute {
@@ -252,14 +252,13 @@ class MainActivity : Activity() {
                 val picker=AlertDialog.Builder(this).setTitle(folderLabel(parent).ifEmpty { "全部目录" })
                     .setNegativeButton("取消",null)
                     .setPositiveButton(if (parent.isEmpty()) "全部目录" else "选此目录") { _,_ ->
-                        directory=parent
-                        reload.run()
+                        choose(parent)
                     }
                 if (parent.isNotEmpty()) picker.setNeutralButton("上一级") { _,_ ->
-                    chooseDirectory(if (selected=="local" && parent.count { it=='/' }<=1) "" else parent.substringBeforeLast('/',""))
+                    chooseDirectory(if (selected=="local" && parent.count { it=='/' }<=1) "" else parent.substringBeforeLast('/',""),choose)
                 }
                 if (paths.isEmpty()) picker.setMessage("暂无子目录")
-                else picker.setItems(paths.map { it.substringAfterLast('/') }.toTypedArray()) { _,index -> chooseDirectory(paths[index]) }
+                else picker.setItems(paths.map { it.substringAfterLast('/') }.toTypedArray()) { _,index -> chooseDirectory(paths[index],choose) }
                 picker.show()
             }
         }
@@ -268,7 +267,7 @@ class MainActivity : Activity() {
     private fun batchPicker(index: Int) {
         val rows=items
         val selected=BooleanArray(rows.size) { it==index }
-        val picker=AlertDialog.Builder(this).setTitle("批量贴标 · 本页")
+        val picker=AlertDialog.Builder(this).setTitle("选择文件 · 本页")
             .setMultiChoiceItems(rows.map { listOf(it.folder,it.title).filter(String::isNotEmpty).joinToString("/") }.toTypedArray(),selected) { _,position,checked ->
                 selected[position]=checked
             }.setPositiveButton("下一步") { _,_ ->
@@ -286,6 +285,8 @@ class MainActivity : Activity() {
 
     private fun batchTag(chosen: List<Entry>) {
         val fields=form()
+        val ai=Button(this).apply { text="AI 推荐标签" }
+        fields.addView(ai)
         val input=field(fields,"标签名称")
         if (labels.isNotEmpty()) fields.addView(Button(this).apply {
             text="选择已有标签"
@@ -296,6 +297,7 @@ class MainActivity : Activity() {
         })
         val box=dialog("已选 ${chosen.size} 个文件",fields).setPositiveButton("添加标签",null)
             .setNeutralButton("移除手动标签",null).show()
+        ai.setOnClickListener { box.dismiss(); aiBatch(chosen) }
         fun submit(add: Boolean) {
             val name=input.text.toString().trim()
             if (name.length !in 1..120) { input.error="请输入 1 到 120 个字符"; return }
@@ -611,7 +613,7 @@ class MainActivity : Activity() {
             .setMessage("第一次使用只需要配置 New API，MCP 可以暂时留空。\n\n"
                 + "1. 先建立 2 至 5 个已有标签，例如「会议纪要」「发票」。\n"
                 + "2. 填写可信的 New API 基址和本次密钥，刷新并选择聊天模型。\n"
-                + "3. 回到文件列表，轻点一份练习文件，点「AI 推荐」。\n"
+                + "3. 轻点文件后点「AI 推荐」。处理多个文件可在资料库菜单点「AI 推荐标签」。\n"
                 + "4. 确认发送，勾选建议，点「添加」，最后点「保存」。\n\n"
                 + "AI 只从已有标签中选择，不会自动创建标签。")
             .setPositiveButton("配置 New API") { _,_ -> apiSettings() }
@@ -619,7 +621,7 @@ class MainActivity : Activity() {
             .setNegativeButton("关闭",null).show()
     }
 
-    private fun apiSettings() {
+    private fun apiSettings(afterSave: (()->Unit)?=null) {
         val form=form()
         val base=field(form,"New API 基址",prefs.getString("apiBase",defaultGateway).orEmpty())
         val secret=field(form,"密钥（仅本次会话）",apiKey).apply {
@@ -699,6 +701,10 @@ class MainActivity : Activity() {
                 apiKey=secret.text.toString().trim()
                 prefs.edit().putString("apiBase",url).putString("apiModel",model.text.toString().trim()).apply()
                 box.dismiss()
+                if (afterSave!=null) {
+                    if (url.isEmpty() || apiKey.isEmpty() || model.text.isBlank()) message("请填写基址、密钥和聊天模型")
+                    else afterSave()
+                }
             }
         }
     }
@@ -707,7 +713,8 @@ class MainActivity : Activity() {
         val key=apiKey
         val base=prefs.getString("apiBase",defaultGateway).orEmpty()
         val model=prefs.getString("apiModel","").orEmpty()
-        if (remote && (key.isBlank() || base.isBlank() || model.isBlank())) return apiSettings()
+        if (remote && (key.isBlank() || base.isBlank() || model.isBlank()))
+            return apiSettings { if (tags.isAttachedToWindow) recommend(entry,tags,note,true) }
         val skip=tags.text.lines().map { it.trim() }.toSet()+entry.inherited
         val labels=catalog.values
         fun request() {
@@ -736,6 +743,247 @@ class MainActivity : Activity() {
             .setPositiveButton("发送") { _,_ -> request() }.setNegativeButton("取消",null).show()
     }
 
+    private var preparing: CancellationSignal?=null
+    private var recommending: RecommendationGateway?=null
+    private var activePlan: RecommendationPlan?=null
+
+    private fun discardPlan() {
+        val plan=activePlan ?: return
+        activePlan=null
+        worker.execute { plan.close() }
+    }
+
+    private fun aiBatch(chosen: List<Entry>?=null) {
+        if (busy || scanning || activePlan!=null) return message("请等待当前任务结束")
+        if (catalog.isEmpty()) {
+            AlertDialog.Builder(this).setTitle("先创建供 AI 选择的标签")
+                .setPositiveButton("新建标签") { _,_ -> editLabel(null) }.setNegativeButton("取消",null).show()
+            return
+        }
+        val base=prefs.getString("apiBase",defaultGateway).orEmpty()
+        val model=prefs.getString("apiModel","").orEmpty()
+        if (apiKey.isBlank() || base.isBlank() || model.isBlank()) return apiSettings { aiBatch(chosen) }
+        val fields=form()
+        val options=mutableListOf("当前筛选结果（所有页）","指定文件夹及子文件夹","整个资料库")
+        if (chosen!=null) options.add(0,"选中文件 · ${chosen.size}")
+        val scope=Spinner(this).apply {
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,options)
+        }
+        fields.addView(scope)
+        var dir=directory
+        val folder=Button(this).apply {
+            text=if (dir.isEmpty()) "选择文件夹" else folderLabel(dir)
+            visibility=View.GONE
+            setOnClickListener {
+                chooseDirectory(dir) {
+                    dir=it
+                    text=if (dir.isEmpty()) "选择文件夹" else folderLabel(dir)
+                    if (dir.isEmpty()) scope.setSelection(options.lastIndex)
+                }
+            }
+        }
+        fields.addView(folder)
+        scope.onItemSelectedListener=object: AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?,v: View?,position: Int,id: Long) {
+                folder.visibility=if (position==options.lastIndex-1) View.VISIBLE else View.GONE
+            }
+            override fun onNothingSelected(parent: AdapterView<*>?) {}
+        }
+        val untagged=CheckBox(this).apply { text="只处理未贴标签的文件" }
+        val notes=CheckBox(this).apply { text="同时发送备注前 1200 字" }
+        fields.addView(untagged)
+        fields.addView(notes)
+        val sizes=listOf(1,5,10,20,32)
+        val batch=Spinner(this).apply {
+            adapter=ArrayAdapter(this@MainActivity,android.R.layout.simple_spinner_dropdown_item,
+                sizes.map { "每次最多 $it 个文件 · 逐批发送" })
+            setSelection(2)
+        }
+        fields.addView(batch)
+        val box=dialog("AI 推荐标签",fields).setPositiveButton("下一步",null).show()
+        box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            val index=scope.selectedItemPosition
+            val kind=options.lastIndex-index
+            if (kind==1 && dir.isEmpty()) {
+                folder.performClick()
+                return@setOnClickListener
+            }
+            val filterScope=when (kind) {
+                2 -> FileScope(search.query.toString(),star.isChecked,filter,label,directory,TagPeriod.parse(periodText))
+                1 -> FileScope(directory=dir)
+                else -> FileScope()
+            }
+            val title=options[index]+(if (kind==1) " · "+folderLabel(dir) else "")+
+                (if (untagged.isChecked) " · 仅未贴标签" else "")
+            box.dismiss()
+            prepareAi(title,filterScope.copy(untagged=untagged.isChecked),chosen.takeIf { kind==3 },
+                sizes[batch.selectedItemPosition],notes.isChecked,base,model)
+        }
+    }
+
+    private fun prepareAi(title: String,scope: FileScope,chosen: List<Entry>?,batch: Int,
+                          notes: Boolean,base: String,model: String) {
+        val selected=account
+        val labels=catalog
+        val signal=CancellationSignal()
+        preparing=signal
+        val loading=AlertDialog.Builder(this).setMessage("正在核对文件范围…")
+            .setNegativeButton("取消") { _,_ -> signal.cancel() }.setOnCancelListener { signal.cancel() }.show()
+        worker.execute {
+            val result=runCatching {
+                val plan=RecommendationPlan(applicationContext,selected,labels)
+                try {
+                    Library(applicationContext,selected).use { plan.prepare(it,scope,chosen,signal) }
+                    plan
+                } catch (error: Exception) { plan.close(); throw error }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || signal.isCanceled || selected!=account || !loading.isShowing) {
+                    result.getOrNull()?.close()
+                    return@runOnUiThread
+                }
+                preparing=null
+                loading.dismiss()
+                val plan=result.getOrElse { message("读取文件范围失败"); return@runOnUiThread }
+                activePlan=plan
+                if (plan.count==0) {
+                    discardPlan()
+                    message("此范围内没有可处理的文件")
+                    return@runOnUiThread
+                }
+                val fields="文件名、每个文件最多 80 个候选标签名"+if (notes) "、备注前 1200 字" else ""
+                AlertDialog.Builder(this).setTitle("发送 ${plan.count} 个文件的信息？")
+                    .setMessage("$title\n每次最多 $batch 个文件，逐批发送，预计约 ${(plan.count+batch-1)/batch} 次请求。"+
+                        "内容较长会拆分，无候选会跳过。\n\n$base\n模型 $model\n$fields\n网关可能转发给上游并产生费用。")
+                    .setPositiveButton("发送") { _,_ -> runAi(plan,RecommendationGateway(base,model,apiKey),batch,notes) }
+                    .setNegativeButton("取消") { _,_ -> discardPlan() }.setOnCancelListener { discardPlan() }.show()
+            }
+        }
+    }
+
+    private fun runAi(plan: RecommendationPlan,gateway: RecommendationGateway,batch: Int,notes: Boolean) {
+        recommending=gateway
+        val progress=AlertDialog.Builder(this).setTitle("AI 推荐标签").setMessage("正在准备…")
+            .setCancelable(false).setNegativeButton("停止",null).show()
+        progress.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener {
+            it.isEnabled=false
+            gateway.stop()
+            progress.setMessage("正在停止，保留已收到的建议…")
+        }
+        worker.execute {
+            val result=runCatching {
+                Library(applicationContext,plan.account).use { db ->
+                    plan.run(db,gateway,batch,notes) { done,requests ->
+                        runOnUiThread {
+                            if (progress.isShowing && !gateway.stopped)
+                                progress.setMessage("已处理 $done / ${plan.count} 个文件 · 已发 $requests 次请求")
+                        }
+                    }
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing || activePlan!==plan) return@runOnUiThread
+                progress.dismiss()
+                recommending=null
+                val reason=when {
+                    result.isFailure -> "任务中断 · "
+                    gateway.stopped -> "已停止 · "
+                    plan.failures>=3 -> "累计 3 批失败，已停止 · "
+                    else -> ""
+                }
+                val summary="${reason}请求 ${plan.requests} 次 · 建议 ${plan.proposed} 项 · 跳过或异常 ${plan.skipped} 个文件"
+                if (plan.proposed==0) {
+                    discardPlan()
+                    AlertDialog.Builder(this).setTitle("暂无可添加的建议").setMessage(summary)
+                        .setPositiveButton("关闭",null).show()
+                } else reviewAi(plan,summary)
+            }
+        }
+    }
+
+    private fun reviewAi(plan: RecommendationPlan,summary: String) {
+        val selected=java.util.BitSet(plan.proposed)
+        var offset=0
+        val layout=column().apply { setPadding(dp(12),0,dp(12),0) }
+        layout.addView(TextView(this).apply { text=summary })
+        val choices=ListView(this).apply { choiceMode=ListView.CHOICE_MODE_MULTIPLE }
+        layout.addView(choices,LinearLayout.LayoutParams(-1,dp(280)))
+        val actions=row()
+        val back=tool(R.drawable.left,"上一页") {}
+        val forward=tool(R.drawable.right,"下一页") {}
+        val all=Button(this).apply { text="全选所有页" }
+        val clear=Button(this).apply { text="清空" }
+        actions.addView(back)
+        actions.flex(all)
+        actions.flex(clear)
+        actions.addView(forward)
+        layout.addView(actions)
+        val dialog=AlertDialog.Builder(this).setTitle("贴标预览").setView(layout)
+            .setPositiveButton("应用勾选项",null).setNegativeButton("取消") { _,_ -> discardPlan() }
+            .setOnCancelListener { discardPlan() }.show()
+        val apply=dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        fun update() {
+            val size=selected.cardinality()
+            apply.isEnabled=size>0
+            dialog.setTitle("第 ${offset/100+1}/${(plan.proposed+99)/100} 页 · 已选 $size 项")
+        }
+        fun mark() {
+            for (i in 0 until choices.count) choices.setItemChecked(i,selected[offset+i])
+            update()
+        }
+        fun loadPage(start: Int) {
+            back.isEnabled=false
+            forward.isEnabled=false
+            worker.execute {
+                val page=runCatching { plan.page(start) }
+                runOnUiThread {
+                    if (!dialog.isShowing || isDestroyed || activePlan!==plan) return@runOnUiThread
+                    val rows=page.getOrElse {
+                        dialog.dismiss()
+                        discardPlan()
+                        message("无法读取本次建议，未更改标签")
+                        return@runOnUiThread
+                    }
+                    offset=start
+                    choices.clearChoices()
+                    choices.adapter=ArrayAdapter(this,android.R.layout.simple_list_item_multiple_choice,
+                        rows.map { item ->
+                            val path=if (plan.account=="local") item.path.substringAfter('/') else item.path
+                            "$path\n#${plan.labels[item.tag]?.fullPath ?: item.tag}"
+                        })
+                    back.isEnabled=offset>0
+                    forward.isEnabled=offset+100<plan.proposed
+                    mark()
+                }
+            }
+        }
+        back.setOnClickListener { loadPage(offset-100) }
+        forward.setOnClickListener { loadPage(offset+100) }
+        choices.setOnItemClickListener { _,_,i,_ ->
+            selected.set(offset+i,choices.isItemChecked(i))
+            update()
+        }
+        all.setOnClickListener { selected.set(0,plan.proposed); mark() }
+        clear.setOnClickListener { selected.clear(); mark() }
+        apply.setOnClickListener {
+            val hidden=selected.cardinality()-selected.get(offset,offset+choices.count).cardinality()
+            val detail=if (hidden>0) "其中 $hidden 项在其他页。" else ""
+            AlertDialog.Builder(this).setTitle("确认添加 ${selected.cardinality()} 项标签？")
+                .setMessage(detail+if (account!="local") "变更将在同步时发送至云端。" else "保留原有标签、星标和备注。")
+                .setNegativeButton("取消",null).setPositiveButton("确认添加") { _,_ ->
+                    if (busy || scanning || plan.account!=account) message("资料库忙，请稍后重试")
+                    else {
+                        dialog.dismiss()
+                        activePlan=null
+                        page=0
+                        refresh { library -> plan.use { it.apply(library,selected::get) } }
+                    }
+                }.show()
+        }
+        update()
+        loadPage(0)
+    }
+
     private fun tutorial() {
         val text=TextView(this).apply {
             setPadding(dp(22),dp(12),dp(22),dp(16))
@@ -756,7 +1004,7 @@ class MainActivity : Activity() {
         }
         val saved=prefs.getString("cloud",null)
         val options=mutableListOf("本机文件","连接 Nextcloud…","管理目录标签","后台扫描与状态",
-            "AI 快速开始","New API 设置","Nextcloud 自动同步")
+            "AI 推荐标签","AI 快速开始","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         options.add("帮助与使用教程")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
@@ -778,10 +1026,12 @@ class MainActivity : Activity() {
                         message(if (checked) "已启用后台扫描" else "已关闭后台扫描")
                     }.setPositiveButton("完成",null).show()
             } else if (index==4) {
-                aiQuickStart()
+                aiBatch()
             } else if (index==5) {
-                apiSettings()
+                aiQuickStart()
             } else if (index==6) {
+                apiSettings()
+            } else if (index==7) {
                 val active=prefs.getString("autoAccount",null)
                 val fields=form()
                 val client=cloud?.takeIf { it.account==account && saved==account }
@@ -1171,9 +1421,12 @@ class MainActivity : Activity() {
 
     override fun onDestroy() {
         search.removeCallbacks(reload)
+        preparing?.cancel()
+        recommending?.stop()
+        discardPlan()
         modelCall?.cancel()
         modelWorker.shutdownNow()
-        worker.shutdownNow()
+        worker.shutdown()
         super.onDestroy()
     }
 }

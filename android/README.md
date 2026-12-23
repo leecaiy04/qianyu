@@ -1,4 +1,8 @@
-# 签屿 Android 1.9.0-alpha16
+# 签屿 Android 1.9.4-alpha17
+
+在「… → AI 推荐标签」选择所有筛选结果、一个目录及其子目录或整个资料库。长按选择文件后点「下一步」也可直接推荐。默认只发送文件名、候选标签名和临时编号，可单独勾选备注。按每次最多 1、5、10、20 或 32 个文件逐批请求，较长内容自动拆分。收到的结果按编号核对，忽略无效编号和候选外标签。累计三批失败或整批无效会停止，已完成的建议可继续复核。
+
+每页预览 100 项，勾选可以跨页保留。点「应用勾选项」并确认后才写入，文件已移除或建议标签已变化时整次取消。当前文件清单和预览保存在应用私有缓存，关闭预览后清理。推荐期间请保留当前界面，退出或重建活动不会自动续跑。仅扫描支持独立的后台任务。
 
 右上角「资料库设置 → 帮助与使用教程」可离线查看手机操作。点日历图标可以按业务日期组合筛选，支持年、月、日或 `2026-12-01至2026-12-23`，含目录继承标签。只知道年份的标签不会落入某一天。区间按交集匹配。「全部」或日期框中的「清除」可取消时间筛选。
 
@@ -48,4 +52,4 @@ Android 8.0 及以上。使用同一签名的 alpha2 可直接覆盖升级。alp
 
 使用 JDK 17、Android SDK 36 和 Gradle 9.3.1，在仓库根目录执行 `gradle -p android assembleDebug`。集成测试需要由工作流生成的桌面样本和 Android 模拟器。
 
-GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.9.0-alpha16-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。
+GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.9.4-alpha17-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。
