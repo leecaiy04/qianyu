@@ -1,0 +1,15 @@
+{
+  "format": "qianyu-plan-1",
+  "tags": [
+    {"name":"项目甲","category":"工作/项目","color":"blue","aliases":"甲项目"},
+    {"name":"会议纪要","category":"工作/文种","color":"green","aliases":"会议记录"},
+    {"name":"2026-12-23","category":"时间","color":"orange","aliases":""}
+  ],
+  "folders": [
+    {"path":"项目甲","tags":["项目甲"]},
+    {"path":"项目甲/会议","tags":["会议纪要"]}
+  ],
+  "files": [
+    {"path":"项目甲/会议/2026-12-23 周会.pdf","tags":["2026-12-23"]}
+  ]
+}
