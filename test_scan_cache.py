@@ -1,3 +1,4 @@
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -8,6 +9,8 @@ from library import scan
 
 class DirectoryScanCache(unittest.TestCase):
     def test_unchanged_directories_reuse_listing_but_stat_files(self):
+        if os.name == 'nt':
+            self.skipTest('Windows 目录时间不作为缓存依据')
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
             nested = root / '项目' / '会议'
