@@ -58,6 +58,72 @@ class Desktop(unittest.TestCase):
         self.assertFalse(dialog.topics.count())
         dialog.close()
 
+    def test_scoped_refresh_and_full_rescan(self):
+        from PyQt5 import QtWidgets as Ui
+        root = self.home / '测试目录'
+        for name in ('甲','乙'):
+            (root/name).mkdir(parents=True)
+            (root/name/'初始.txt').touch()
+        w = self.window
+        w.load(root)
+        self.settle()
+        root = w.library.root
+        for name in ('甲','乙'):
+            (root/name/'新增.txt').touch()
+        with patch.object(Ui.QFileDialog,'getExistingDirectory',return_value=str(root/'甲')):
+            w.refresh_folder()
+            self.settle()
+        self.assertEqual(len(w.rows),3)
+        self.assertEqual(set(map(Path,w.directories)),{root,root/'甲',root/'乙'})
+        w.library.configure('watch',True)
+        w.folder_changed(str(root/'乙'))
+        w.folder_changed(str(root/'乙'))
+        w.auto_refresh()
+        self.assertEqual(w.worker.scopes,('乙',))
+        self.settle()
+        self.assertEqual(len(w.rows),4)
+        (root/'甲/初始.txt').unlink()
+        w.refresh_button.click()
+        self.assertEqual(w.worker.scopes,())
+        self.settle()
+        self.assertEqual(w.counts[3],1)
+
+    def test_stop_scanner_keeps_index(self):
+        from threading import Event
+        root = self.home / '中断'
+        root.mkdir()
+        (root/'记录.txt').touch()
+        w = self.window
+        w.load(root)
+        self.settle()
+        gate = Event()
+        def slow_scan(root, cancelled, *args):
+            gate.wait(2)
+            return None if cancelled() else {}
+        with patch('library.scan',slow_scan):
+            w.refresh()
+            self.assertEqual(w.refresh_button.accessibleName(),'停止扫描')
+            w.refresh_button.click()
+            gate.set()
+            self.settle()
+        self.assertFalse(w.library.files()[0]['missing'])
+        self.assertTrue(w.refresh_button.isEnabled())
+        self.assertIn('已停止',w.statusBar().currentMessage())
+
+    def test_new_mount_does_not_create_sync_folder(self):
+        from sync_ui import transfer
+        root = self.home / '可移除'
+        root.mkdir()
+        (root/'文件').touch()
+        self.window.load(root)
+        self.settle()
+        root = self.window.library.root
+        root.rename(root.with_name('离线'))
+        root.mkdir()
+        with self.assertRaisesRegex(OSError,'挂载'):
+            transfer(root, {}, '', False, lambda:False)
+        self.assertFalse((root/'.qianyu').exists())
+
     def test_batch_controls(self):
         from review_ui import ReviewOptions
         for selection in (0, 1, 21):

@@ -13,7 +13,7 @@ from pathlib import Path
 from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
 
-from library import COLORS, TYPES, Library, export_csv, filter_files, scan, split_query, tag_path
+from library import COLORS, TYPES, Library, ScanConfirmation, export_csv, filter_files, scan_scopes, split_query, tag_path
 from library import inline_tags, related_tags, date_span, time_field
 from jobs import Channel
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review, request_tags
@@ -43,10 +43,14 @@ class Scanner(Core.QThread):
     progress = Core.pyqtSignal(int)
     cached = Core.pyqtSignal(object)
 
-    def __init__(self, folder, initial):
+    def __init__(self, folder, initial, scopes=(), confirmed=None, automatic=False):
         super().__init__()
         self.folder = folder
         self.initial = initial
+        self.scopes = scopes
+        self.automatic = automatic
+        self.confirmed = confirmed
+        self.warning = None
         self.directories = []
         self.result = self.error = None
 
@@ -56,19 +60,13 @@ class Scanner(Core.QThread):
             library = Library(self.folder)
             if self.initial:
                 self.cached.emit(library.files())
-            cached = {row['path']: (row['dev'], row['inode'], row['size'], row['modified'])
-                      for row in library.db.execute(
-                          'SELECT path,dev,inode,size,modified FROM files WHERE missing=0')}
-            directory_cache = library.option('scan_manifest', {})
-            entries = scan(self.folder, self.isInterruptionRequested, self.progress.emit, self.directories,
-                           directory_cache, cached)
-            if entries is not None and not self.isInterruptionRequested():
-                start = library.db.total_changes
-                moves = library.sync(entries)
-                changed = library.db.total_changes != start
-                library.configure('scan_manifest', directory_cache)
-                rows = library.files() if changed else None
-                self.result = len(entries), moves, rows
+            result = library.refresh_index(self.scopes, self.isInterruptionRequested,
+                                           self.progress.emit, self.directories, self.confirmed)
+            if result is not None:
+                count, moves, changed = result
+                self.result = count, moves, library.files() if changed else None
+        except ScanConfirmation as warning:
+            self.warning = warning
         except Exception as error:
             self.error = str(error)
         finally:
@@ -112,7 +110,8 @@ class Window(Ui.QMainWindow):
         self.preview_timer.timeout.connect(self.read_preview)
         self.watch = Core.QFileSystemWatcher(self)
         self.watch_timer = Core.QTimer(self, singleShot=True, interval=1400)
-        self.watch.directoryChanged.connect(lambda: self.watch_timer.start())
+        self.pending_folders = set()
+        self.watch.directoryChanged.connect(self.folder_changed)
         self.watch_timer.timeout.connect(self.auto_refresh)
         self.directories = []
         self.only_ids = None
@@ -293,7 +292,7 @@ class Window(Ui.QMainWindow):
         self.debounce = Core.QTimer(self, singleShot=True, interval=160)
         self.debounce.timeout.connect(self.filter)
         self.search.textChanged.connect(lambda: self.debounce.start())
-        self.refresh_button = button('refresh-cw', '刷新资料库', self.refresh)
+        self.refresh_button = button('refresh-cw', '刷新整个资料库 (F5)', self.refresh_or_stop)
         self.more = button('ellipsis', '资料库操作', self.menu)
         layout.addLayout(line(self.search, self.refresh_button,
                               button('panel-right','显示或隐藏详情',self.toggle_detail), self.more))
@@ -481,6 +480,7 @@ class Window(Ui.QMainWindow):
         self.query_job.cancel()
         self.tool_job.cancel()
         self.watch_timer.stop()
+        self.pending_folders.clear()
         if self.watch.directories():
             self.watch.removePaths(self.watch.directories())
         self.directories = []
@@ -520,15 +520,39 @@ class Window(Ui.QMainWindow):
         self.rebuild()
         self.refresh(initial=True)
 
-    def refresh(self, initial=False):
+    def refresh_or_stop(self):
+        if self.worker:
+            self.worker.requestInterruption()
+            self.refresh_button.setEnabled(False)
+            self.statusBar().showMessage('正在停止扫描…')
+        else:
+            self.refresh()
+
+    def refresh_folder(self):
+        folder = Ui.QFileDialog.getExistingDirectory(self,'刷新子目录',str(self.library.root))
+        if folder:
+            try:
+                relative = Path(folder).relative_to(self.library.root)
+            except ValueError:
+                raise ValueError('请选择本库内的目录。')
+            self.refresh(scopes=[relative.as_posix()])
+
+    def refresh(self, initial=False, scopes=(), confirmed=None, automatic=False):
         if self.worker or not self.library or (self.tool_job.current and not initial) or self.closing:
             return
+        scopes = scan_scopes(scopes)
+        if not scopes:
+            self.watch_timer.stop()
+            self.pending_folders.clear()
         self.edited.clear()
-        self.worker = Scanner(self.library.root, initial)
+        self.worker = Scanner(self.library.root, initial, scopes, confirmed, automatic)
         self.worker.cached.connect(self.accept_rows)
         self.folders.setEnabled(False)
-        self.refresh_button.setEnabled(False)
-        self.statusBar().showMessage('正在扫描…')
+        self.refresh_button.setEnabled(True)
+        self.refresh_button.setIcon(icon('x'))
+        self.refresh_button.setToolTip('停止扫描')
+        self.refresh_button.setAccessibleName('停止扫描')
+        self.statusBar().showMessage('正在扫描 %d 个子目录…' % len(scopes) if scopes else '正在扫描整个资料库…')
         self.worker.progress.connect(lambda count: self.statusBar().showMessage('已扫描 %d 个文件' % count))
         self.worker.finished.connect(self.scanned)
         self.worker.start(Core.QThread.LowPriority)
@@ -547,19 +571,32 @@ class Window(Ui.QMainWindow):
         self.rows = rows
         self.rebuild()
 
+    def folder_changed(self, folder):
+        if not self.library or self.closing:
+            return
+        try:
+            relative = Path(folder).relative_to(self.library.root).as_posix()
+        except ValueError:
+            return
+        self.pending_folders.add(relative)
+        self.watch_timer.start()
+
     def auto_refresh(self):
         if self.closing:
             return
         if self.worker or self.tool_job.current or Ui.QApplication.activeModalWidget():
             self.watch_timer.start()
-        elif self.library and self.library.option('watch',False):
-            self.refresh()
+        elif self.library and self.library.option('watch',False) and self.pending_folders:
+            scopes = scan_scopes(self.pending_folders)
+            self.pending_folders.clear()
+            self.refresh(scopes=scopes if len(scopes) <= 8 else (), automatic=True)
 
     def monitor(self, enabled, persist=True):
         if persist:
             self.library.configure('watch', enabled)
         if not enabled:
             self.watch_timer.stop()
+            self.pending_folders.clear()
         current = set(self.watch.directories())
         wanted = set(self.directories[:256]) if enabled else set()
         if current - wanted:
@@ -576,18 +613,36 @@ class Window(Ui.QMainWindow):
             return
         self.folders.setEnabled(True)
         self.refresh_button.setEnabled(True)
-        if worker.error:
+        self.refresh_button.setIcon(icon('refresh-cw'))
+        self.refresh_button.setToolTip('刷新整个资料库 (F5)')
+        self.refresh_button.setAccessibleName('刷新整个资料库 (F5)')
+        if worker.warning:
+            message = str(worker.warning) + ' 已保留旧索引。'
+            self.statusBar().showMessage(message + '请核对设备后按 F5。')
+            if not (worker.initial or worker.automatic) and self.confirm(
+                    message + '\n' + str(self.library.root) + '\n确认这是原资料库并刷新全库？未找到的文件将标为失联。'):
+                self.refresh(confirmed=worker.warning.state)
+        elif worker.error:
             self.statusBar().showMessage('扫描失败，保留原索引。' + worker.error)
         elif worker.result is not None:
             count, moves, rows = worker.result
-            self.statusBar().showMessage('已刷新 %d 个文件，识别到 %d 个改名或移动的文件' % (count, moves), 5500)
+            scope = '子目录' if worker.scopes else '全库'
+            self.statusBar().showMessage('%s已刷新 %d 个文件，识别到 %d 个改名或移动的文件' % (scope,count,moves), 5500)
             if rows is not None:
                 self.only_ids = None
                 self.accept_rows(rows)
                 self.cloud.changed()
-            self.directories = worker.directories
+            if worker.scopes:
+                roots = {self.library.root / path for path in worker.scopes}
+                kept = [name for name in self.directories
+                        if Path(name) not in roots and roots.isdisjoint(Path(name).parents)]
+                self.directories = (kept + worker.directories)[:257]
+            else:
+                self.directories = worker.directories
             if self.library.option('watch',False):
                 self.monitor(True, persist=False)
+        else:
+            self.statusBar().showMessage('扫描已停止，保留原索引', 5000)
         self.edited.clear()
 
     def rebuild(self):
@@ -619,8 +674,9 @@ class Window(Ui.QMainWindow):
         self.show_tags()
         for widget in (self.more,self.new_tag):
             widget.setEnabled(bool(self.library))
-        for widget in (self.folders,self.refresh_button):
-            widget.setEnabled(bool(self.library) and not self.worker)
+        self.folders.setEnabled(bool(self.library) and not self.worker)
+        self.refresh_button.setEnabled(bool(self.library) and not (
+            self.worker and self.worker.isInterruptionRequested()))
         self.filter()
 
     def tag_options_menu(self):
@@ -982,6 +1038,10 @@ class Window(Ui.QMainWindow):
             else:
                 menu.addAction('打开', lambda: self.open_file())
                 menu.addAction('打开所在目录', lambda: self.open_file(folder=True))
+                parent = row['path'].rpartition('/')[0]
+                if parent:
+                    menu.addAction(icon('refresh-cw'), '刷新所在目录', lambda: self.refresh(scopes=[parent])).setEnabled(
+                        not self.worker and not self.tool_job.current)
                 menu.addAction('推荐标签…', lambda: self.recommend(row)).setEnabled(not self.tool_job.current and not self.worker)
                 menu.addAction('提取行内标签…', lambda: self.extract_inline(row)).setEnabled(not self.tool_job.current and not self.worker)
                 if row['kind'] == '图片':
@@ -1909,6 +1969,7 @@ class Window(Ui.QMainWindow):
         grid.setChecked(self.listing.viewMode() == Ui.QListView.IconMode)
         grid.toggled.connect(self.listing.grid)
         idle = not self.worker and not self.tool_job.current
+        menu.addAction(icon('refresh-cw'),'刷新子目录…', self.refresh_folder).setEnabled(idle)
         menu.addAction('批量推荐标签…', self.batch_suggest).setEnabled(idle and bool(self.model.rows) and self.view != 3)
         menu.addAction('预览 Codex 目录计划…', self.import_plan).setEnabled(idle)
         body = menu.addMenu('正文检索')

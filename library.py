@@ -35,103 +35,94 @@ def data_dir(root=None):
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qianyu"
 
 
-def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None,
-         directory_cache=None, cached_entries=None):
-    """Scan a library, reusing directory listings whose metadata is unchanged.
+def scan_scopes(paths):
+    """Return disjoint, library-relative directory names. Empty means full scan."""
+    selected = set()
+    for path in sorted(set(paths)):
+        if path == '.':
+            return ()
+        parts = path.split('/')
+        if (Path(path).drive or any(not part or part.startswith(('.', '~$')) or
+                                    part == '$$TGL.DATA' for part in parts) or
+                (os.name == 'nt' and '\\' in path)):
+            raise ValueError('请选择库内可见的子目录。')
+        if not any(parent.as_posix() in selected for parent in Path(path).parents):
+            selected.add(path)
+    return tuple(sorted(selected))
 
-    Directory mtimes detect additions, removals and renames. Files in an unchanged
-    directory are still stat'ed so an in-place edit updates the index correctly.
-    The cache is only replaced after a complete, error-free scan.
-    """
+
+def directory_id(folder):
+    info = os.stat(folder, follow_symlinks=False)
+    if not stat.S_ISDIR(info.st_mode) or (os.name == 'nt' and
+            info.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise OSError('目录已移动或变为链接，请核对资料库。')
+    return str(info.st_dev), str(info.st_ino)
+
+
+class ScanCancelled(Exception):
+    pass
+
+
+class ScanConfirmation(Exception):
+    """A manual refresh must explicitly acknowledge a different or empty root."""
+
+    def __init__(self, identity, empty):
+        self.state = identity, empty
+        super().__init__('之前有文件的资料库现在为空。' if empty else '资料库根目录或挂载设备已改变。')
+
+
+def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None, scopes=()):
     entries = {}
     root = os.fspath(root)
-    folders = [(root, '')]
     excluded = os.path.normcase(str(data_dir().resolve()))
-    errors = []
-    cached_entries = cached_entries or {}
-    cached_by_parent = {}
-    for path, key in cached_entries.items():
-        parent = path.rpartition('/')[0]
-        cached_by_parent.setdefault(parent + ('/' if parent else ''), []).append((path, key))
-    cached_directories = {}
-    if isinstance(directory_cache, dict) and directory_cache.get('version') == 1:
-        cached_directories = directory_cache.get('directories') or {}
-    next_directories = {}
-
-    def directory_key(folder):
-        info = os.stat(folder, follow_symlinks=False)
-        return (str(info.st_dev), str(info.st_ino), info.st_mtime_ns, info.st_size)
-
-    def add_file(path, info):
-        entries[path] = (str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
-        if len(entries) % 500 == 0:
-            progress(len(entries))
-
+    folders = []
+    guards = {}
+    for scope in scan_scopes(scopes):
+        folder = root
+        for part in scope.split('/'):
+            folder = os.path.join(folder, part)
+            if os.path.normcase(folder) == excluded or (os.name == 'nt' and
+                    os.stat(folder, follow_symlinks=False).st_file_attributes &
+                    (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM)):
+                raise ValueError('请选择库内可见的子目录。')
+            guards[folder] = directory_id(folder)
+        folders.append((folder, scope + '/'))
+    if not folders:
+        folders.append((root, ''))
     while folders:
         if cancelled():
             return None
         folder, prefix = folders.pop()
         if directories is not None and len(directories) < 257:
             directories.append(folder)
-        try:
-            key = directory_key(folder)
-            previous = cached_directories.get(prefix)
-            unchanged = (os.name != 'nt' and cached_entries and isinstance(previous, dict)
-                         and tuple(previous.get('key', ())) == key)
-            if unchanged:
-                try:
-                    for path, _ in cached_by_parent.get(prefix, ()):
-                        absolute = os.path.join(root, *path.split('/'))
-                        info = os.stat(absolute, follow_symlinks=False)
-                        if not stat.S_ISREG(info.st_mode):
-                            unchanged = False
-                            break
-                        add_file(path, info)
-                except FileNotFoundError:
-                    unchanged = False
-                if unchanged:
-                    children = []
-                    for child in previous.get('directories', ()):
-                        if isinstance(child, str) and child.startswith(prefix):
-                            children.append(child)
-                            folders.append((os.path.join(root, *child.split('/')), child))
-                    next_directories[prefix] = {'key': list(key), 'directories': children}
+        # A queued directory may have been replaced with a link since its parent was read.
+        directory_id(folder)
+        with os.scandir(folder) as listing:
+            for item in listing:
+                if cancelled():
+                    return None
+                if item.name.startswith((".", "~$")) or item.name == "$$TGL.DATA":
                     continue
-
-            children = []
-            with os.scandir(folder) as listing:
-                for item in listing:
-                    if cancelled():
-                        return None
-                    if item.name.startswith((".", "~$")) or item.name == "$$TGL.DATA":
+                try:
+                    item.name.encode("utf8")
+                except UnicodeError as error:
+                    raise OSError("文件名无法读取，已保留原索引。") from error
+                if os.name == 'nt':
+                    attributes = item.stat(follow_symlinks=False).st_file_attributes
+                    if attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
                         continue
-                    try:
-                        item.name.encode("utf8")
-                        if os.name == 'nt':
-                            attributes = item.stat(follow_symlinks=False).st_file_attributes
-                            if attributes & (stat.FILE_ATTRIBUTE_HIDDEN | stat.FILE_ATTRIBUTE_SYSTEM):
-                                continue
-                            if item.is_dir(follow_symlinks=False) and attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-                                continue
-                        if item.is_dir(follow_symlinks=False) and os.path.normcase(item.path) != excluded:
-                            child = prefix + item.name + '/'
-                            children.append(child)
-                            folders.append((item.path, child))
-                        elif item.is_file(follow_symlinks=False):
-                            info = os.stat(item.path) if os.name == 'nt' else item.stat(follow_symlinks=False)
-                            add_file(prefix + item.name, info)
-                    except (OSError, UnicodeError) as error:
-                        errors.append(str(error))
-            next_directories[prefix] = {'key': list(key), 'directories': children}
-        except OSError as error:
-            if folder == root:
-                raise
-            errors.append(str(error))
-    if errors:
-        raise OSError("有 %d 处无法读取，已保留原索引。\n%s" % (len(errors), errors[0]))
-    if directory_cache is not None:
-        directory_cache.clear()
-        directory_cache.update(version=1, directories=next_directories)
+                    if item.is_dir(follow_symlinks=False) and attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+                        continue
+                if item.is_dir(follow_symlinks=False) and os.path.normcase(item.path) != excluded:
+                    folders.append((item.path, prefix + item.name + '/'))
+                elif item.is_file(follow_symlinks=False):
+                    info = os.stat(item.path) if os.name == 'nt' else item.stat(follow_symlinks=False)
+                    entries[prefix + item.name] = (
+                        str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
+                    if len(entries) % 500 == 0:
+                        progress(len(entries))
+    if any(directory_id(path) != identity for path, identity in guards.items()):
+        raise OSError('扫描期间目录已改变，请重新刷新。')
     return entries
 
 
@@ -210,10 +201,58 @@ class Library:
     def set_option(self, name, value):
         self.db.execute('INSERT OR REPLACE INTO preferences VALUES(?,?)', (name,json.dumps(value)))
 
-    def sync(self, entries):
+    def root_identity(self):
+        previous = self.option('scan_root')
+        if not previous:
+            manifest = self.option('scan_manifest', {})
+            previous = manifest.get('directories', {}).get('', {}).get('key', [])[:2]
+        return tuple(previous)
+
+    def refresh_index(self, scopes=(), cancelled=lambda: False, progress=lambda count: None,
+                      directories=None, confirmed=None):
+        scopes = scan_scopes(scopes)
+        prior, identity = self.root_identity(), directory_id(self.root)
+        if prior and prior != identity and (scopes or not confirmed or confirmed[0] != identity):
+            raise ScanConfirmation(identity, False)
+        entries = scan(self.root, cancelled, progress, directories, scopes)
+        if entries is None or cancelled():
+            return
+        if directory_id(self.root) != identity:
+            raise OSError('扫描期间资料库已改变，请核对挂载并重新刷新。')
+        empty = not scopes and not entries and bool(self.db.execute(
+            'SELECT 1 FROM files WHERE missing=0 LIMIT 1').fetchone())
+        if empty and confirmed != (identity, True):
+            raise ScanConfirmation(identity, True)
+        # Build on the scanner thread, including for existing libraries.
+        self.db.execute('CREATE INDEX IF NOT EXISTS file_identity ON files(dev,inode)')
+        before = self.db.total_changes
+        try:
+            moves = self.sync(entries, scopes, cancelled)
+        except ScanCancelled:
+            return
+        changed = self.db.total_changes != before
+        if not scopes and (prior != identity or not self.option('scan_root')):
+            with self.db:
+                self.set_option('scan_root', identity)
+                self.db.execute("DELETE FROM preferences WHERE name='scan_manifest'")
+        return len(entries), moves, changed
+
+    def sync(self, entries, scopes=(), cancelled=lambda: False):
+        def check_cancelled():
+            if cancelled():
+                raise ScanCancelled()
+
+        def old_rows():
+            query = 'SELECT path,dev,inode,size,modified,missing FROM files'
+            if not scopes:
+                yield from self.db.execute(query)
+            for scope in scopes:
+                # Binary path order places all descendants in [dir/, dir0).
+                yield from self.db.execute(query + ' WHERE path>=? AND path<?', (scope+'/', scope+'0'))
+
         old, missing = {}, set()
-        for path, dev, inode, size, modified, lost in self.db.execute(
-                'SELECT path,dev,inode,size,modified,missing FROM files'):
+        for path, dev, inode, size, modified, lost in old_rows():
+            check_cancelled()
             old[path] = (dev, inode, size, modified)
             if lost:
                 missing.add(path)
@@ -221,6 +260,16 @@ class Library:
         changed = {path for path, key in entries.items() if path in missing or old.get(path) != key}
         if not gone and not changed:
             return 0
+        if scopes:
+            new_keys = {entries[path] for path in changed if path not in old and entries[path][1] != '0'}
+            if new_keys:
+                # A partial scan cannot disambiguate another hard link from a move into this subtree.
+                for key in new_keys:
+                    check_cancelled()
+                    matches = self.db.execute('''SELECT path FROM files WHERE dev=? AND inode=?
+                                                 AND size=? AND modified=?''',key)
+                    if any(path not in old for path, in matches):
+                        raise ValueError('发现可能跨目录移动或有硬链接的文件。请按 F5 核对全库。')
         moves = []
         if (gone or missing) and changed:
             before, after = singletons(old), singletons(entries)
@@ -231,6 +280,7 @@ class Library:
                     moves.append((name, prior))
                     gone.discard(prior)
         with self.db:
+            check_cancelled()
             if moves and self.option('cloud',{}).get('mode'):
                 self.db.executemany('UPDATE file_moves SET destination=? WHERE destination=?',moves)
                 self.db.executemany('INSERT OR REPLACE INTO file_moves(destination,old) VALUES(?,?)',moves)
@@ -245,6 +295,7 @@ class Library:
             rules = self.option('rules', {})
             if rules:
                 self.apply_rules(rules, changed)
+            check_cancelled()
         return len(moves)
 
     def apply_rules(self, rules, paths):

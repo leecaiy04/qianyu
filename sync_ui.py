@@ -8,7 +8,7 @@ from PyQt5 import QtCore as Core, QtWidgets as Ui
 
 from cloud import Folder, Journal, atomic_write, conflict_notes, encode, sync_overview, valid_path
 from jobs import Channel
-from library import Library
+from library import Library, directory_id
 from nextcloud import WebDAV, address
 from widgets import button, file_size, line
 
@@ -152,9 +152,14 @@ class Settings(Ui.QDialog):
 
 
 def transfer(root, config, password, dirty, stop):
+    if Path(root).resolve(strict=True) != Path(root):
+        raise OSError('资料库位置已改变，请重新打开原资料库。')
     library = Library(root)
     dav = None
     try:
+        prior = library.root_identity()
+        if prior and directory_id(root) != prior:
+            raise OSError('资料库根目录或挂载设备已改变，请先按 F5 核对。')
         journal = Journal(library,config)
         delayed = dirty and journal.prepare()
         if config['mode']==2:
