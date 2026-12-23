@@ -1,0 +1,7 @@
+{
+  "keywords": {"会议纪要": ["周会", "例会", "会议记录"]},
+  "dates": true,
+  "threshold": 0.9,
+  "limit": 200,
+  "ai": null
+}

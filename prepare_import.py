@@ -11,7 +11,7 @@ def check(ok, message):
         raise ValueError(message)
 
 
-def prepare(root, plan):
+def validate_plan(plan):
     check(isinstance(plan, dict) and set(plan) == {'format', 'tags', 'folders', 'files'}
           and plan['format'] == 'qianyu-plan-1', '计划格式错误')
     for field in ('tags', 'folders', 'files'):
@@ -28,7 +28,6 @@ def prepare(root, plan):
         check(name.casefold() not in names, '重复名称 ' + name)
         names.add(name.casefold())
     defined = {tag['name'] for tag in plan['tags']}
-    paths = scan(root)
     rules, specific = {}, {}
     for section, target in [('folders', rules), ('files', specific)]:
         for row in plan[section]:
@@ -39,9 +38,15 @@ def prepare(root, plan):
                   '重复或非法路径 ' + str(path))
             check(isinstance(tags, list) and tags and all(isinstance(t, str) and t in defined for t in tags),
                   '标签为空或未定义 ' + path)
-            if section == 'files':
-                check(path in paths, '扫描未找到文件 ' + path)
             target[path] = set(tags)
+    return rules, specific
+
+
+def prepare(root, plan):
+    rules, specific = validate_plan(plan)
+    paths = scan(root)
+    for path in specific:
+        check(path in paths, '扫描未找到文件 ' + path)
     records, unused = [], set(rules)
     for path in sorted(paths):
         tags = specific.get(path, set()).copy()
