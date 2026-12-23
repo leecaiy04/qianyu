@@ -191,7 +191,7 @@ jobs:
           test -f "$deb"
           test "$(dpkg-deb -f "$deb" Architecture)" = amd64
           ! dpkg-deb -f "$deb" Depends | grep -i python
-          docker run --rm -v "$PWD/dist:/packages:ro" debian:bullseye-slim sh -ec '
+          docker run --rm -v "$PWD/dist:/packages:ro" debian:bookworm-slim sh -ec '
             apt-get update
             apt-get install -y --no-install-recommends /packages/*_amd64.deb xvfb xauth
             timeout 30s xvfb-run -a qianyu --package-test
