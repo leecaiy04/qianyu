@@ -500,6 +500,16 @@ def date_span(value):
         return
 
 
+FILE_DATE = re.compile(r'(?<!\d)((?:19|20)\d{2})(?:(\d{2})(\d{2})|[-._年](\d{1,2})[-._月](\d{1,2})日?)(?!\d)')
+
+
+def filename_dates(text):
+    for year, compact_month, compact_day, month, day in FILE_DATE.findall(text):
+        span = date_span('-'.join((year, month or compact_month, day or compact_day)))
+        if span:
+            yield span[0]
+
+
 def time_field(tag):
     path = tag_path(tag).lstrip('#')
     for prefix in ('时间/','日期/','时间:','时间：'):

@@ -1,35 +1,20 @@
 """Periodic, append-only tagging for a mounted Qianyu library."""
 import argparse
+import csv
 import hashlib
 import json
 import os
-import re
 import sqlite3
 import time
 import uuid
 from contextlib import closing
 from pathlib import Path
 
-from ai_client import new_api
+from ai_client import endpoint, new_api
 from cloud import Folder, decode_batch, encode, valid_path
 from documents import available_path, extract, SUPPORTED
-from library import date_span, scan
-from prepare_import import check, validate_plan
-
-
-DATE = re.compile(r'(?<!\d)(?:19|20)\d{2}(?:[-._年]?\d{1,2}[-._月]?\d{1,2}日?)(?!\d)')
-
-
-def dates(text):
-    for match in DATE.finditer(text):
-        digits = re.findall(r'\d+', match.group())
-        if len(digits) == 1 and len(digits[0]) == 8:
-            value = digits[0]
-            digits = [value[:4], value[4:6], value[6:]]
-        if len(digits) == 3:
-            span = date_span('-'.join(digits))
-            if span:
-                yield span[0]
+from library import filename_dates as dates, scan
+from prepare_import import check, match_plan, validate_plan
 
 
 def suggest(config, names, filename, body):
@@ -51,16 +36,17 @@ def suggest(config, names, filename, body):
 
 class Ledger:
     """Read each immutable batch once. Even a deleted association blocks re-adding it."""
-    def __init__(self, db, root):
+    def __init__(self, db, root, preview=False):
         self.db = db
-        self.store = Folder(root, root / '.qianyu' / 'sync')
+        self.store = Folder(root, root / '.qianyu' / 'sync', create=not preview)
+        self.preview = preview
         db.execute('CREATE TABLE IF NOT EXISTS batches(name TEXT PRIMARY KEY)')
         db.execute('CREATE TABLE IF NOT EXISTS seen(path TEXT,tag TEXT,PRIMARY KEY(path,tag))')
         db.execute('CREATE TABLE IF NOT EXISTS definitions(tag TEXT PRIMARY KEY,stamp TEXT,active INTEGER)')
         self.refresh()
 
     def refresh(self):
-        names = self.store.names()
+        names = set() if self.preview and not self.store.folder.exists() else self.store.names()
         old = {r[0] for r in self.db.execute('SELECT name FROM batches')}
         check(old <= names, '同步历史缺失，已停止写入')
         for name in sorted(names - old):
@@ -81,6 +67,7 @@ class Ledger:
                 and not self.db.execute('SELECT 1 FROM seen WHERE path=? AND tag=?', (path, tag)).fetchone())
 
     def publish(self, pairs, definitions):
+        check(not self.preview, '试跑不能发布标签。')
         self.refresh()
         changes = []
         created = set()
@@ -112,18 +99,27 @@ def setup(db, root):
 
 
 def process(root, db, plan, config, action='run', ids=()):
+    check(action in ('run','watch','list','approve','reject','preview'), '未知操作')
+    check(isinstance(config,dict), '配置必须是 JSON 对象')
+    preview = action == 'preview'
     folders, files = validate_plan(plan)
     definitions = {t['name']: [t['category'],t['color'],t['aliases']] for t in plan['tags']}
     rules = config.get('keywords', {})
+    check(isinstance(rules,dict), '关键词配置必须是 JSON 对象')
     for tag, words in rules.items():
         check(tag in definitions and isinstance(words,list) and all(isinstance(w,str) and w.strip() for w in words),
               '关键词配置错误 '+tag)
     ai = config.get('ai')
     threshold = config.get('threshold', 0.9)
     limit = config.get('limit', 200)
-    check(0 < threshold <= 1 and type(limit) is int and 1 <= limit <= 10000, '请检查阈值和每批文件数')
-    if ai:
-        check(ai.get('base') and ai.get('model') and len(definitions)<=80, '请设置模型和基址，候选标签上限 80 个')
+    check(type(threshold) in (int,float) and 0 < threshold <= 1 and type(limit) is int
+          and 1 <= limit <= 10000, '请检查阈值和每批文件数')
+    check(type(config.get('dates',True)) is bool, 'dates 只能为 true 或 false')
+    if ai is not None:
+        check(isinstance(ai, dict) and isinstance(ai.get('base'),str)
+              and isinstance(ai.get('model'),str) and ai['model'].strip() and len(definitions)<=80
+              and type(ai.get('send_text',False)) is bool, '请设置模型和基址，候选标签上限 80 个')
+        endpoint(ai['base'])
     digest = hashlib.sha256(encode([plan,config])).hexdigest()
     setup(db,root)
     if action == 'list':
@@ -132,12 +128,14 @@ def process(root, db, plan, config, action='run', ids=()):
     if action == 'reject':
         db.executemany('DELETE FROM review WHERE id=?', [(i,) for i in ids])
         return {'pending': db.execute('SELECT count(*) FROM review').fetchone()[0]}
-    ledger = Ledger(db,root)
+    ledger = Ledger(db,root,preview)
     entries = scan(root)
     def signature(path):
         return digest+':'+str(entries.get(path))
     pairs = set()
     stats = dict(scanned=len(entries),processed=0,requests=0,errors=0)
+    if preview:
+        stats.update(would_add=0, skipped=0, unchanged=0, remaining=0, needs_ai=0, details=[])
     if action == 'approve':
         for key in ids:
             row = db.execute('SELECT path,tag,signature,definition FROM review WHERE id=?',(key,)).fetchone()
@@ -152,22 +150,46 @@ def process(root, db, plan, config, action='run', ids=()):
             db.execute('DELETE FROM processed WHERE path=?',(path,))
             db.execute('DELETE FROM review WHERE path=?',(path,))
         for path in sorted(entries):
-            if previous.get(path)==signature(path) or not valid_path(path):
+            if previous.get(path)==signature(path):
+                if preview:
+                    stats['unchanged'] += 1
+                continue
+            if not valid_path(path):
+                if preview:
+                    stats['skipped'] += 1
                 continue
             if stats['processed']-stats['errors'] >= limit:
+                if preview:
+                    stats['remaining'] += 1
+                    continue
                 break
             stats['processed'] += 1
             db.execute('DELETE FROM review WHERE path=?',(path,))
             filename = Path(path).name
-            tags = set(files.get(path,()))
-            for parent in Path(path).parents:
-                tags.update(folders.get(parent.as_posix(),()))
-            tags.update(t for t,words in rules.items() if any(w.casefold() in filename.casefold() for w in words))
-            matched = bool(tags)
+            matches = match_plan(path, folders, files)
+            reasons = {tag: '指定文件' if src == path else '目录 · ' + src for tag,src in matches.items()}
+            for tag,words in rules.items():
+                hit = next((w for w in words if w.casefold() in filename.casefold()),None)
+                if hit:
+                    reasons.setdefault(tag, '文件名 · ' + hit)
+            matched = bool(reasons)
             if config.get('dates',True):
                 for tag in dates(filename):
                     definitions.setdefault(tag,['时间','orange',''])
-                    tags.add(tag)
+                    reasons.setdefault(tag, '文件名日期')
+            tags = set(reasons)
+            if preview:
+                for tag in sorted(reasons):
+                    allowed = ledger.allowed(path, tag)
+                    stats['would_add' if allowed else 'skipped'] += 1
+                    stats['details'].append(dict(path=path,tag=tag,reason=reasons[tag],
+                        status='拟新增' if allowed else '已有、手动移除或定义冲突'))
+                if ai and not matched and any(ledger.allowed(path,t['name']) for t in plan['tags']):
+                    stats['needs_ai'] += 1
+                    stats['details'].append(dict(path=path,tag='',reason='未调用模型',status='待 AI 判断'))
+                elif not tags:
+                    stats['details'].append(dict(path=path,tag='',reason='无匹配规则',status='跳过'))
+                continue
             scores = {}
             if ai and not matched:
                 names = [t['name'] for t in plan['tags'] if ledger.allowed(path,t['name'])]
@@ -195,7 +217,7 @@ def process(root, db, plan, config, action='run', ids=()):
                                (path,tag,score,signature(path),json.dumps(definitions[tag])))
             pairs.update((path,tag) for tag in tags)
             db.execute('INSERT OR REPLACE INTO processed VALUES(?,?)',(path,signature(path)))
-    stats['added'] = ledger.publish(pairs,definitions)
+    stats['added'] = 0 if preview else ledger.publish(pairs,definitions)
     stats['pending'] = db.execute('SELECT count(*) FROM review').fetchone()[0]
     return stats
 
@@ -206,10 +228,30 @@ def execute(root, workspace, action, ids=()):
     check(root != workspace and root not in workspace.parents, '工作区必须在资料库外')
     plan = json.loads((workspace/'plan.json').read_text(encoding='utf-8-sig'))
     config = json.loads((workspace/'settings.json').read_text(encoding='utf-8-sig'))
-    with closing(sqlite3.connect(str(workspace/'state.sqlite3'),timeout=5)) as db, db:
-        if action!='list':
+    state = workspace/'state.sqlite3'
+    check(not state.is_symlink(), '工作区状态库不能为符号链接')
+    readonly = action in ('preview','list')
+    with closing(sqlite3.connect(':memory:' if readonly else str(state),timeout=5)) as db, db:
+        if readonly and state.exists():
+            with closing(sqlite3.connect(state.as_uri()+'?mode=ro',uri=True,timeout=5)) as source:
+                source.backup(db, pages=512)
+        if not readonly:
             db.execute('BEGIN IMMEDIATE')
         return process(root,db,plan,config,action,ids)
+
+
+def export_report(root, filename, result):
+    check(root.resolve() not in filename.resolve().parents, '报告应放在资料库外')
+    preview = isinstance(result,dict)
+    rows = result['details'] if preview else result
+    columns = ('path','tag','reason','status') if preview else ('id','path','tag','score')
+    def cell(value):
+        return "'" + value if isinstance(value,str) and value.lstrip().startswith(('=', '+', '-', '@')) else value
+    with filename.open('x',encoding='utf-8-sig',newline='') as stream:
+        out = csv.writer(stream)
+        out.writerow(['相对路径','标签','命中依据','试跑结果'] if preview else ['编号','相对路径','标签','模型分数'])
+        for row in rows:
+            out.writerow([cell(row[field]) for field in columns])
 
 
 def main():
@@ -217,15 +259,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('root',type=Path)
     parser.add_argument('workspace',type=Path)
-    parser.add_argument('action',choices=['run','watch','list','approve','reject'])
+    parser.add_argument('action',choices=['run','watch','list','approve','reject','preview'])
     parser.add_argument('ids',type=int,nargs='*')
     parser.add_argument('--minutes',type=int,default=30)
+    parser.add_argument('--report',type=Path,help='将 preview 或 list 结果写入资料库外的新 CSV 文件')
     args = parser.parse_args()
+    if args.report and args.action not in ('preview','list'):
+        parser.error('只有 preview 和 list 可以导出报告')
     if args.minutes < 1 or bool(args.ids)!=(args.action in ('approve','reject')):
         parser.error('间隔至少一分钟，仅 approve 和 reject 需要指定编号')
     while True:
         try:
             result = execute(args.root,args.workspace,args.action,args.ids)
+            if args.report:
+                export_report(args.root,args.report,result)
+                if args.action == 'preview':
+                    result.pop('details')
+                else:
+                    result = {'pending':len(result)}
             print(json.dumps(result,ensure_ascii=False),flush=True)
         except (ValueError,OSError,sqlite3.Error,KeyError,TypeError) as error:
             if args.action!='watch':

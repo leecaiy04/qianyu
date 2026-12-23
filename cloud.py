@@ -77,18 +77,26 @@ def valid_path(path):
 
 
 class Folder:
-    def __init__(self, root, folder):
+    def __init__(self, root, folder, create=True):
         root = Path(root).resolve()
         shared = root / '.qianyu' / 'sync'
         if Path(folder) == shared:
             if not root.is_dir() or shared.parent.is_symlink() or shared.is_symlink() or shared.resolve() != shared:
                 raise ValueError('资料库不可用或同步目录指向其他位置。')
-            shared.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if create:
+                shared.mkdir(mode=0o700, parents=True, exist_ok=True)
+            elif not shared.exists():
+                if shared.parent.exists() and not shared.parent.is_dir():
+                    raise ValueError('配置路径不是目录。')
+                self.folder = shared
+                return
         self.folder = Path(folder).resolve(strict=True)
         if self.folder == root or (root in self.folder.parents and self.folder != shared) or not self.folder.is_dir():
             raise ValueError('请选择资料库外的独立同步文件夹。')
 
     def names(self):
+        if not self.folder.exists():
+            raise FileNotFoundError('同步目录不可用，请检查挂载。')
         return {entry.name for entry in self.folder.iterdir() if FILENAME.fullmatch(entry.name)}
 
     def read(self, name):

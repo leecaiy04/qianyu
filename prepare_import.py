@@ -24,7 +24,7 @@ def validate_plan(plan):
         check(0 < len(name) <= 120 and name == name.strip() and '/' not in name
               and not name.startswith('#') and tag['color'] in COLORS
               and all(p.strip() and p == p.strip() for p in group.split('/') if group)
-              and not any(c in name + group for c in '\r\n\0'), '标签定义无效 ' + name)
+              and not any(c in name + group + tag['aliases'] for c in '\r\n\0'), '标签定义无效 ' + name)
         check(name.casefold() not in names, '重复名称 ' + name)
         names.add(name.casefold())
     defined = {tag['name'] for tag in plan['tags']}
@@ -33,13 +33,33 @@ def validate_plan(plan):
         for row in plan[section]:
             check(isinstance(row, dict) and set(row) == {'path', 'tags'}, section + ' 字段错误')
             path, tags = row['path'], row['tags']
-            check(isinstance(path, str) and path not in target and '\\' not in path
-                  and (path == '.' or all(p not in ('', '.', '..') for p in path.split('/'))),
+            check(isinstance(path, str) and path not in target and '\\' not in path and '\0' not in path
+                  and not (len(path) >= 2 and path[1] == ':' and path[0].isalpha())
+                  and ((path == '.' and section == 'folders')
+                       or all(p and not p.startswith(('.', '~$')) and p != '$$TGL.DATA' for p in path.split('/'))),
                   '重复或非法路径 ' + str(path))
             check(isinstance(tags, list) and tags and all(isinstance(t, str) and t in defined for t in tags),
                   '标签为空或未定义 ' + path)
             target[path] = set(tags)
     return rules, specific
+
+
+def match_plan(path, folders, files, unused=None):
+    matches = {}
+    parent = path.rpartition('/')[0]
+    while True:
+        key = parent or '.'
+        if key in folders:
+            for name in folders[key]:
+                matches.setdefault(name, key)
+            if unused is not None:
+                unused.discard(key)
+        if not parent:
+            break
+        parent = parent.rpartition('/')[0]
+    for name in files.get(path, ()):
+        matches[name] = path
+    return matches
 
 
 def prepare(root, plan):
@@ -49,12 +69,7 @@ def prepare(root, plan):
         check(path in paths, '扫描未找到文件 ' + path)
     records, unused = [], set(rules)
     for path in sorted(paths):
-        tags = specific.get(path, set()).copy()
-        for parent in Path(path).parents:
-            key = parent.as_posix()
-            if key in rules:
-                tags.update(rules[key])
-                unused.discard(key)
+        tags = match_plan(path, rules, specific, unused)
         if tags:
             records.append(dict(path=path, tags=sorted(tags), note='', starred=False))
     check(not unused, '目录没有可扫描文件 ' + ', '.join(sorted(unused)))

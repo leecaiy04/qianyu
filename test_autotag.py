@@ -9,7 +9,7 @@ from unittest.mock import patch
 from contextlib import redirect_stdout
 from io import StringIO
 
-from autotag import dates, execute, main
+from autotag import dates, execute, export_report, main
 from cloud import Folder, Journal
 from library import Library, scan
 
@@ -51,6 +51,51 @@ class AutoTag(unittest.TestCase):
 
     def act(self,action='run',*ids):
         return execute(self.root,self.workspace,action,ids)
+
+    def test_preview_untouched_and_repeat(self):
+        (self.root/'项目甲/会议/2024-02-29 周会.txt').touch()
+        (self.root/'未归类.txt').touch()
+        data = self.act('preview')
+        self.assertEqual((data['would_add'],data['added'],data['requests']), (3,0,0))
+        self.assertEqual(self.act('list'), [])
+        self.assertFalse((self.root/'.qianyu').exists())
+        state = self.workspace/'state.sqlite3'
+        self.assertFalse(state.exists())
+        self.assertEqual(self.act()['added'], data['would_add'])
+        snapshot = state.read_bytes()
+        sync = self.root/'.qianyu/sync'
+        before = {p.name:p.read_bytes() for p in sync.iterdir()}
+        self.assertEqual(self.act('preview')['unchanged'],2)
+        self.assertEqual(self.act('preview')['would_add'],0)
+        self.assertEqual(before,{p.name:p.read_bytes() for p in sync.iterdir()})
+        self.assertEqual(state.read_bytes(),snapshot)
+
+    def test_preview_ai_off_and_report(self):
+        self.write('settings',dict(ai=dict(base='http://127.0.0.1:1',model='mock',send_text=True),limit=1))
+        (self.root/'=1+1.txt').touch()
+        (self.root/'2.txt').touch()
+        with patch('autotag.suggest') as suggest, patch('autotag.extract') as extract:
+            data = self.act('preview')
+            self.assertEqual((data['needs_ai'], data['remaining']), (1,1))
+            suggest.assert_not_called()
+            extract.assert_not_called()
+        report = self.workspace/'试跑.csv'
+        export_report(self.root,report,data)
+        self.assertIn('待 AI 判断',report.read_text(encoding='utf-8-sig'))
+        with self.assertRaises(FileExistsError):
+            export_report(self.root,report,data)
+        with self.assertRaises(ValueError):
+            export_report(self.root,self.root/'报告.csv',data)
+        export_report(self.root,self.workspace/'审核.csv',[dict(id=3,path='=1+1.txt',tag='合同',score=0.8)])
+        self.assertIn("'=1+1.txt",(self.workspace/'审核.csv').read_text(encoding='utf-8-sig'))
+
+    def test_deleted_history_blocks_preview(self):
+        (self.root/'项目甲/会议/周会.txt').touch()
+        self.act()
+        record = next((self.root/'.qianyu/sync').glob('qy1-*.json'))
+        record.unlink()
+        with self.assertRaisesRegex(ValueError,'历史缺失'):
+            self.act('preview')
 
     def test_rules_and_manual_removal(self):
         self.assertEqual(self.act()['added'],0)
