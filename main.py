@@ -20,7 +20,7 @@ from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
 from documents import available_path, clear_documents, duplicates, extract, index_documents, recognize, search_documents
 from extensions import local_model, publish, rank_tags, windows_menu
-from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, TagEditor, TagTree, button,
+from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, HelpDialog, TagEditor, TagTree, button,
                      file_size, file_symbol, icon, label, line, modified, preview)
 
 
@@ -134,7 +134,7 @@ class Window(Ui.QMainWindow):
             self.keys.append(shortcut)
         for sequence, action in [('Ctrl+O', self.choose), ('F5', self.refresh), ('Ctrl+F', self.search.setFocus),
                                  ('Ctrl+T', self.batch), ('Escape', self.clear_filters),
-                                 ('Ctrl+N', self.edit_tag)]:
+                                 ('Ctrl+N', self.edit_tag), ('F1', self.help)]:
             shortcut = Ui.QShortcut(Gui.QKeySequence(sequence), self)
             shortcut.activated.connect(action)
             self.keys.append(shortcut)
@@ -216,6 +216,7 @@ class Window(Ui.QMainWindow):
         logo = label('')
         logo.setPixmap(self.windowIcon().pixmap(34, 34))
         layout.addLayout(line(logo, label('签屿', 21, ACCENT, True), None,
+                              button('circle-help','帮助与使用教程 (F1)',self.help),
                               button('folder-plus','打开资料库',self.choose)))
         layout.addSpacing(10)
         self.folders = Ui.QComboBox()
@@ -1608,24 +1609,13 @@ class Window(Ui.QMainWindow):
         self.details()
 
     def help(self):
-        dialog = Ui.QDialog(self)
-        dialog.setWindowTitle('签屿使用教程')
-        layout = Ui.QVBoxLayout(dialog)
-        browser = Ui.QTextBrowser()
-        browser.setOpenExternalLinks(True)
-        path = BASE / 'HELP.md'
-        try:
-            browser.setPlainText(path.read_text(encoding='utf8'))
-        except OSError as error:
-            browser.setPlainText('暂时无法读取帮助文档：%s' % error)
-        layout.addWidget(browser)
-        close = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Close)
-        close.rejected.connect(dialog.reject)
-        close.accepted.connect(dialog.accept)
-        layout.addWidget(close)
-        dialog.resize(760, 640)
-        dialog.exec_()
-        dialog.deleteLater()
+        dialog = self.findChild(HelpDialog)
+        if dialog is None:
+            dialog = HelpDialog(self)
+            dialog.setAttribute(Qt.WA_DeleteOnClose)
+        dialog.show()
+        dialog.raise_()
+        dialog.activateWindow()
 
     def analyze(self, row, remote=False):
         scope = '当前文档前 2400 字及最多 80 个标签名'
@@ -2068,6 +2058,10 @@ def main():
         import tempfile
         app.processEvents()
         assert window.isVisible() and not window.windowIcon().isNull()
+        tutorial = HelpDialog(window)
+        tutorial.search.setText('Nextcloud')
+        assert tutorial.topics.count() and 'Nextcloud' in tutorial.browser.toPlainText()
+        tutorial.close()
         with tempfile.TemporaryDirectory() as temp:
             library = Library(Path(temp))
             try:

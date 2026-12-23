@@ -401,6 +401,65 @@ def preview(path, row, width, height=176):
     return None if row['kind'] == '图片' else extract(path, 8192) or None
 
 
+class HelpDialog(Ui.QDialog):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setWindowTitle('签屿使用教程')
+        self.resize(820, 560)
+        layout = Ui.QVBoxLayout(self)
+        self.search = Ui.QLineEdit()
+        self.search.setPlaceholderText('搜索教程，例如「同步」「模型」「时间标签」')
+        self.search.addAction(icon('search'), Ui.QLineEdit.LeadingPosition)
+        self.search.setClearButtonEnabled(True)
+        layout.addWidget(self.search)
+        self.topics = Ui.QListWidget()
+        self.topics.setFixedWidth(216)
+        self.browser = Ui.QTextBrowser()
+        self.browser.setOpenLinks(False)
+        self.browser.setFrameShape(Ui.QFrame.NoFrame)
+        self.browser.document().setDocumentMargin(12)
+        self.browser.setStyleSheet('background:transparent;')
+        layout.addLayout(line(self.topics, self.browser), 1)
+        close = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Close)
+        close.rejected.connect(self.reject)
+        layout.addWidget(close)
+        try:
+            text = (BASE / 'HELP.md').read_text(encoding='utf8')
+        except (OSError, UnicodeError) as error:
+            text = '# 暂时无法读取教程\n' + str(error)
+        self.chapters = [chapter.strip() for chapter in text.split('\n## ') if chapter.strip()]
+        self.topics.currentRowChanged.connect(self.show_topic)
+        self.search.textChanged.connect(self.find_topics)
+        self.search.returnPressed.connect(self.topics.setFocus)
+        Ui.QShortcut(Gui.QKeySequence.Find, self, activated=self.search.setFocus)
+        self.find_topics('')
+
+    def find_topics(self, text):
+        words = text.casefold().split()
+        self.topics.clear()
+        for chapter in self.chapters:
+            if all(word in chapter.casefold() for word in words):
+                item = Ui.QListWidgetItem(chapter.splitlines()[0].lstrip('# '))
+                item.setData(Qt.UserRole, chapter)
+                self.topics.addItem(item)
+        if self.topics.count():
+            self.topics.setCurrentRow(0)
+        else:
+            self.browser.setPlainText('没有找到相关章节')
+
+    def show_topic(self, index):
+        if index < 0:
+            return
+        chapter = self.topics.item(index).data(Qt.UserRole).lstrip('# ')
+        if hasattr(self.browser, 'setMarkdown'):
+            self.browser.setMarkdown('## ' + chapter)
+        else:
+            self.browser.setPlainText(chapter.replace('`', '').replace('**', ''))
+        self.browser.moveCursor(Gui.QTextCursor.Start)
+        if self.search.text().strip():
+            self.browser.find(self.search.text().strip())
+
+
 class TagEditor(Ui.QDialog):
     def __init__(self, parent, selected):
         super().__init__(parent)

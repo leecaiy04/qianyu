@@ -33,6 +33,7 @@ jobs:
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"
           test -x "$RUNNER_TEMP/package/usr/bin/qianyu"
+          cmp HELP.md "$RUNNER_TEMP/package/usr/share/qianyu/HELP.md"
           python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui}.py
           tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui}.py qianyu/HELP.md
           cd dist

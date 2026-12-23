@@ -15,6 +15,7 @@ set -- main.py library.py widgets.py jobs.py documents.py extensions.py ai_clien
 install -Dm644 -t "$app" "$@"
 install -Dm644 -t "$app/icons" icons/*.svg icons/LICENSE
 install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md UOS.md HELP.md
+ln -s ../doc/qianyu/HELP.md "$app/HELP.md"
 chmod 755 "$pkg" "$pkg/DEBIAN"
 mkdir -p dist
 dpkg-deb --build --root-owner-group -Zxz "$pkg" "dist/qianyu_${version}_all.deb"
