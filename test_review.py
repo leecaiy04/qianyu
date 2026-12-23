@@ -100,7 +100,7 @@ class BatchReview(unittest.TestCase):
         other.sync(scan(self.root))
         config = dict(space='review', filters=False, rules=False)
         sender, receiver = (Journal(lib, config) for lib in (self.library, other))
-        folder = Folder(self.root, self.root / '.qianyu/sync')
+        folder = Folder(self.root, (self.root / '.qianyu/sync').resolve())
         keep = self.library.save_tag('原标签')
         row_id = self.library.files()[0]['id']
         self.library.assign([row_id], [keep])
