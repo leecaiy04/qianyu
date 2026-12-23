@@ -42,7 +42,9 @@ class ReviewOptions(Ui.QDialog):
             self.concurrent = Ui.QSpinBox()
             self.concurrent.setRange(1, MAX_CONCURRENCY)
             self.concurrent.setSuffix(' 个请求')
-            layout.addRow('每次最多合并',line(self.batch,Ui.QLabel('同时最多发送'),self.concurrent))
+            self.batch_title = Ui.QLabel('每次最多合并')
+            self.parallel_title = Ui.QLabel('同时最多发送')
+            layout.addRow(self.batch_title,line(self.batch,self.parallel_title,self.concurrent))
             self.batch.valueChanged.connect(self.estimate)
         else:
             self.mode = Ui.QComboBox()
@@ -98,9 +100,14 @@ class ReviewOptions(Ui.QDialog):
 
     def estimate(self):
         count = len(self.rows)
+        if self.remote:
+            for control in (self.batch_title,self.batch,self.parallel_title,self.concurrent):
+                control.setVisible(count>1)
         if not count:
             self.hint.setText('请选择文件夹' if self.scope.currentIndex()==2 and not self.folder.text()
                               else '此范围内没有可处理的文件')
+        elif self.remote and count==1:
+            self.hint.setText(self.rows[0]['name'] + ' · 最多 1 次请求')
         elif self.remote:
             size = self.batch.value()
             self.hint.setText('%d 个文件 · 预计约 %d 次请求，内容较长时会拆分' %

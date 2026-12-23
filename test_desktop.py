@@ -32,10 +32,12 @@ class Desktop(unittest.TestCase):
         self.addCleanup(self.close_window)
 
     def close_window(self):
-        from PyQt5.QtCore import QThreadPool
+        from PyQt5.QtCore import QThreadPool, QEvent
         self.window.close()
         QThreadPool.globalInstance().waitForDone(10000)
         self.app.processEvents()
+        self.window.deleteLater()
+        self.app.sendPostedEvents(None,QEvent.DeferredDelete)
 
     def settle(self):
         from PyQt5.QtTest import QTest
@@ -144,7 +146,7 @@ class Desktop(unittest.TestCase):
         from review_ui import ReviewOptions
         root = self.home/'测试'
         (root/'甲'/'乙').mkdir(parents=True)
-        rows = [dict(path='甲/乙/%d'%i,missing=False,tags=[]) for i in range(25)]
+        rows = [dict(path='甲/乙/%d'%i,name=str(i),missing=False,tags=[]) for i in range(25)]
         rows.extend([dict(path='甲/直接文件',missing=False,tags=[1]),
                      dict(path='甲二/其他',missing=False,tags=[]),dict(path='甲/失联',missing=True,tags=[])])
         for selection in (0,1,21):
@@ -153,12 +155,15 @@ class Desktop(unittest.TestCase):
             self.assertTrue(dialog.start.isEnabled())
             self.assertFalse(dialog.text.isChecked())
             self.assertEqual((dialog.batch.value(),dialog.concurrent.value()),(10,1))
+            self.assertEqual(dialog.batch.isHidden(),selection==1)
+            self.assertEqual(dialog.concurrent.isHidden(),selection==1)
             self.assertEqual(len(dialog.rows),selection or 22)
             dialog.scope.setCurrentIndex(2)
             self.assertFalse(dialog.start.isEnabled())
             with patch.object(Ui.QFileDialog,'getExistingDirectory',return_value=str(root/'甲')):
                 dialog.browse.click()
             self.assertEqual(len(dialog.rows),26)
+            self.assertFalse(dialog.batch.isHidden())
             dialog.untagged.setChecked(True)
             self.assertEqual(len(dialog.rows),25)
             self.assertIn('3 次请求',dialog.hint.text())

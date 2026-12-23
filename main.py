@@ -1649,10 +1649,15 @@ class Window(Ui.QMainWindow):
         fields = '文件名和每个文件最多 80 个候选标签名'
         if send_text:
             fields += '、备注前 1200 字和已索引正文前 2400 字'
-        if not self.confirm('%s · %d 个文件\n每次最多 %d 个文件，并发 %d，预计约 %d 次请求。'
-                            '内容较长时会拆分，无候选的文件会跳过。\n\n向 %s 的 %s 发送%s？'
+        if len(rows)==1:
+            count = rows[0]['path'] + ' · 最多 1 次请求'
+        else:
+            count = ('%s · %d 个文件\n每次最多 %d 个文件，并发 %d，预计约 %d 次请求。'
+                     '内容较长时会拆分，无候选的文件会跳过。' %
+                     (scope,len(rows),batch,concurrent,(len(rows)+batch-1)//batch))
+        if not self.confirm('%s\n\n向 %s 的 %s 发送%s？'
                             '网关可能转发给上游并产生费用。\n建议需勾选确认后才会写入。' %
-                            (scope,len(rows),batch,concurrent,(len(rows)+batch-1)//batch,address,model,fields)):
+                            (count,address,model,fields)):
             return
         if self.library is not library or self.tags != tags or self.worker or self.tool_job.current:
             self.statusBar().showMessage('资料库状态已改变，请重新选择范围',5000)
