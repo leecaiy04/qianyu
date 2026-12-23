@@ -172,27 +172,31 @@ jobs:
   uos-standalone:
     name: UOS standalone x64
     if: github.server_url == 'https://github.com'
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
-        with:
-          python-version: '3.11'
-      - name: Install standalone build dependencies
-        run: python -m pip install --only-binary=:all: PyInstaller==6.22.3 PyQt5==5.15.11 cryptography==46.0.5
+      - name: Build with glibc 2.28
+        run: |
+          docker run --rm -v "$PWD:/src" -w /src quay.io/pypa/manylinux_2_28_x86_64 bash -ec '
+            export PATH=/opt/python/cp311-cp311/bin:$PATH
+            pip install --only-binary=:all: -r packaging/windows-requirements.txt PyQt5-Qt5==5.15.17
+            python packaging/linux_standalone.py
+          '
       - name: Build and verify standalone UOS package
         run: |
-          python packaging/linux_standalone.py
           deb="dist/qianyu_$(awk '/^Version:/ {print $2}' packaging/control)_amd64.deb"
+          sudo dpkg-deb --build --root-owner-group -Zxz dist/standalone "$deb"
           test -f "$deb"
           test "$(dpkg-deb -f "$deb" Architecture)" = amd64
-          test -z "$(dpkg-deb -f "$deb" Depends || true)"
-          dpkg-deb -x "$deb" "$RUNNER_TEMP/standalone"
-          test -x "$RUNNER_TEMP/standalone/usr/lib/qianyu/qianyu"
-          QT_QPA_PLATFORM=offscreen timeout 12s "$RUNNER_TEMP/standalone/usr/lib/qianyu/qianyu" || test $? -eq 124
+          ! dpkg-deb -f "$deb" Depends | grep -i python
+          docker run --rm -v "$PWD/dist:/packages:ro" debian:bullseye-slim sh -ec '
+            apt-get update
+            apt-get install -y --no-install-recommends /packages/*_amd64.deb xvfb xauth
+            timeout 30s xvfb-run -a qianyu --package-test
+          '
           cd dist
           sha256sum qianyu_*_amd64.deb > SHA256SUMS-standalone
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9

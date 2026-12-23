@@ -2,9 +2,7 @@
 
 ## UOS 安装方式
 
-普通 DEB 体积较小，安装前需要系统提供 Python、PyQt5 和加密库。在 UOS 终端执行 \`sudo apt update\`，然后执行 \`sudo apt install python3 python3-pyqt5 python3-pyqt5.qtsvg python3-cryptography\`，最后双击 \`qianyu_1.8.1_all.deb\` 或执行 \`sudo apt install ./qianyu_1.8.1_all.deb\`。如果软件源没有 \`python3-cryptography\`，请改用同一 Release 中的 \`qianyu_1.8.1_amd64.deb\` 独立包。
-
-独立包已经内置 Python 运行环境、PyQt5 和 cryptography，不要求先安装这些 Python 依赖。它适用于 UOS x86_64，下载后执行 \`sudo apt install ./qianyu_1.8.1_amd64.deb\`。该包不会替换系统 Python，升级时继续执行同一命令即可。
+请先阅读 [统信 UOS 安装、配置和升级指南](UOS.md)。普通包使用系统 Python 依赖，独立包内置 Python、PyQt5 和加密库，适用于 amd64 桌面。两种安装包选一个即可。
 
 桌面端「… → 加密备份」保存 .qyb 文件，使用 AES-256-GCM 和 PBKDF2-HMAC-SHA256。备份范围与 JSON 相同，不含原文件，密码遗失无法恢复。选择「合并加密备份」导入。原 JSON、同步记录和自动恢复点仍为明文。
 

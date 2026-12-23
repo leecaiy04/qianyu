@@ -27,20 +27,20 @@ def build():
         temporary = Path(temporary)
         run(
             sys.executable, "-m", "PyInstaller", "--noconfirm", "--clean",
-            "--onefile", "--windowed", "--name", "qianyu-standalone",
+            "--onedir", "--windowed", "--name", "qianyu",
             "--distpath", str(temporary / "dist"),
             "--workpath", str(temporary / "work"),
             "--specpath", str(temporary),
-            "--collect-all", "PyQt5",
-            "--collect-all", "cryptography",
+            "--hidden-import", "PyQt5.QtSvg",
             "--add-data", f"{ROOT / 'icons'}:icons",
             "--add-data", f"{ROOT / 'qianyu.svg'}:.",
             str(ROOT / "main.py"),
         )
         package = temporary / "package"
-        binary = package / "usr/lib/qianyu/qianyu"
-        binary.parent.mkdir(parents=True)
-        shutil.copy2(temporary / "dist/qianyu-standalone", binary)
+        docs = package / "usr/share/doc/qianyu"
+        docs.mkdir(parents=True)
+        shutil.copy2(ROOT / "UOS.md", docs)
+        shutil.copytree(temporary / "dist/qianyu", package / "usr/lib/qianyu", symlinks=True)
         launcher = package / "usr/bin/qianyu"
         launcher.parent.mkdir(parents=True)
         launcher.write_text("#!/bin/sh\nexec /usr/lib/qianyu/qianyu \"$@\"\n")
@@ -53,20 +53,17 @@ def build():
         shutil.copy2(ROOT / "qianyu.svg", icon)
         control = package / "DEBIAN/control"
         control.parent.mkdir(parents=True)
-        control.write_text(f"""Package: qianyu-standalone
+        control.write_text(f"""Package: qianyu
 Version: {current}
 Section: utils
 Priority: optional
 Architecture: amd64
+Depends: libc6 (>= 2.28), libgl1, libx11-6, libxcb1, libxkbcommon-x11-0, libfontconfig1, libdbus-1-3, libglib2.0-0, libx11-xcb1, libxrender1, libxi6, libsm6, libice6, libxcb-xinerama0, libxcb-icccm4, libxcb-image0, libxcb-keysyms1, libxcb-render-util0, libxcb-randr0, libxcb-shape0, libxcb-sync1, libxcb-xfixes0, libxcb-xinput0, libxcb-xkb1
 Maintainer: Qianyu Project <qianyu@localhost>
 Description: Qianyu standalone UOS file tag manager
  Includes the Python runtime, PyQt5 and cryptography.
 """)
-        target = output / f"qianyu_{current}_amd64.deb"
-        if target.exists():
-            target.unlink()
-        run("dpkg-deb", "--build", "--root-owner-group", "-Zxz", str(package), str(target))
-        subprocess.run(["dpkg-deb", "-I", str(target)], check=True)
+        shutil.copytree(package, output / "standalone", symlinks=True)
 
 
 if __name__ == "__main__":

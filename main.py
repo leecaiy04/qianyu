@@ -1831,6 +1831,20 @@ def main():
     server.newConnection.connect(activate)
     server.listen(endpoint)
     window.show()
+    if sys.argv[1:] == ['--package-test']:
+        import tempfile
+        app.processEvents()
+        assert window.isVisible() and not window.windowIcon().isNull()
+        with tempfile.TemporaryDirectory() as temp:
+            library = Library(Path(temp))
+            try:
+                backup = Path(temp) / 'check.qyb'
+                library.backup(backup, 'package-test')
+                library.restore(backup, 'package-test')
+            finally:
+                library.db.close()
+        window.close()
+        return 0
     if quick:
         window.quick_search()
     result = app.exec_()

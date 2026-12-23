@@ -14,10 +14,10 @@ install -Dm644 qianyu.svg "$pkg/usr/share/icons/hicolor/scalable/apps/qianyu.svg
 set -- main.py library.py widgets.py jobs.py documents.py extensions.py ai_client.py cloud.py nextcloud.py sync_ui.py qianyu.svg
 install -Dm644 -t "$app" "$@"
 install -Dm644 -t "$app/icons" icons/*.svg icons/LICENSE
-install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md
+install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md UOS.md
 chmod 755 "$pkg" "$pkg/DEBIAN"
 mkdir -p dist
 dpkg-deb --build --root-owner-group -Zxz "$pkg" "dist/qianyu_${version}_all.deb"
 tar -czf "dist/qianyu-${version}-source.tar.gz" --transform='s,^,qianyu/,' \
     --exclude='__pycache__' \
-    --mode='u+rwX,go+rX,go-w' "$@" icons packaging build.sh README.md RESEARCH.md
+    --mode='u+rwX,go+rX,go-w' "$@" icons packaging build.sh README.md RESEARCH.md UOS.md
