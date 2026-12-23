@@ -56,11 +56,18 @@ class Scanner(Core.QThread):
             library = Library(self.folder)
             if self.initial:
                 self.cached.emit(library.files())
-            entries = scan(self.folder, self.isInterruptionRequested, self.progress.emit, self.directories)
+            cached = {row['path']: (row['dev'], row['inode'], row['size'], row['modified'])
+                      for row in library.db.execute(
+                          'SELECT path,dev,inode,size,modified FROM files WHERE missing=0')}
+            directory_cache = library.option('scan_manifest', {})
+            entries = scan(self.folder, self.isInterruptionRequested, self.progress.emit, self.directories,
+                           directory_cache, cached)
             if entries is not None and not self.isInterruptionRequested():
                 start = library.db.total_changes
                 moves = library.sync(entries)
-                rows = library.files() if library.db.total_changes != start else None
+                changed = library.db.total_changes != start
+                library.configure('scan_manifest', directory_cache)
+                rows = library.files() if changed else None
                 self.result = len(entries), moves, rows
         except Exception as error:
             self.error = str(error)

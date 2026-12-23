@@ -35,12 +35,38 @@ def data_dir(root=None):
     return Path(os.environ.get("XDG_DATA_HOME") or Path.home() / ".local/share") / "qianyu"
 
 
-def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None):
+def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None,
+         directory_cache=None, cached_entries=None):
+    """Scan a library, reusing directory listings whose metadata is unchanged.
+
+    Directory mtimes detect additions, removals and renames. Files in an unchanged
+    directory are still stat'ed so an in-place edit updates the index correctly.
+    The cache is only replaced after a complete, error-free scan.
+    """
     entries = {}
     root = os.fspath(root)
     folders = [(root, '')]
     excluded = os.path.normcase(str(data_dir().resolve()))
     errors = []
+    cached_entries = cached_entries or {}
+    cached_by_parent = {}
+    for path, key in cached_entries.items():
+        parent = path.rpartition('/')[0]
+        cached_by_parent.setdefault(parent + ('/' if parent else ''), []).append((path, key))
+    cached_directories = {}
+    if isinstance(directory_cache, dict) and directory_cache.get('version') == 1:
+        cached_directories = directory_cache.get('directories') or {}
+    next_directories = {}
+
+    def directory_key(folder):
+        info = os.stat(folder, follow_symlinks=False)
+        return (str(info.st_dev), str(info.st_ino), info.st_mtime_ns, info.st_size)
+
+    def add_file(path, info):
+        entries[path] = (str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
+        if len(entries) % 500 == 0:
+            progress(len(entries))
+
     while folders:
         if cancelled():
             return None
@@ -48,6 +74,31 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None, directories
         if directories is not None and len(directories) < 257:
             directories.append(folder)
         try:
+            key = directory_key(folder)
+            previous = cached_directories.get(prefix)
+            unchanged = (cached_entries and isinstance(previous, dict)
+                         and tuple(previous.get('key', ())) == key)
+            if unchanged:
+                try:
+                    for path, _ in cached_by_parent.get(prefix, ()):
+                        absolute = os.path.join(root, *path.split('/'))
+                        info = os.stat(absolute, follow_symlinks=False)
+                        if not stat.S_ISREG(info.st_mode):
+                            unchanged = False
+                            break
+                        add_file(path, info)
+                except FileNotFoundError:
+                    unchanged = False
+                if unchanged:
+                    children = []
+                    for child in previous.get('directories', ()):
+                        if isinstance(child, str) and child.startswith(prefix):
+                            children.append(child)
+                            folders.append((os.path.join(root, *child.split('/')), child))
+                    next_directories[prefix] = {'key': list(key), 'directories': children}
+                    continue
+
+            children = []
             with os.scandir(folder) as listing:
                 for item in listing:
                     if cancelled():
@@ -63,21 +114,24 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None, directories
                             if item.is_dir(follow_symlinks=False) and attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT:
                                 continue
                         if item.is_dir(follow_symlinks=False) and os.path.normcase(item.path) != excluded:
-                            folders.append((item.path, prefix + item.name + '/'))
+                            child = prefix + item.name + '/'
+                            children.append(child)
+                            folders.append((item.path, child))
                         elif item.is_file(follow_symlinks=False):
                             info = os.stat(item.path) if os.name == 'nt' else item.stat(follow_symlinks=False)
-                            entries[prefix + item.name] = (
-                                str(info.st_dev), str(info.st_ino), info.st_size, info.st_mtime_ns)
-                            if len(entries) % 500 == 0:
-                                progress(len(entries))
+                            add_file(prefix + item.name, info)
                     except (OSError, UnicodeError) as error:
                         errors.append(str(error))
+            next_directories[prefix] = {'key': list(key), 'directories': children}
         except OSError as error:
             if folder == root:
                 raise
             errors.append(str(error))
     if errors:
         raise OSError("有 %d 处无法读取，已保留原索引。\n%s" % (len(errors), errors[0]))
+    if directory_cache is not None:
+        directory_cache.clear()
+        directory_cache.update(version=1, directories=next_directories)
     return entries
 
 
