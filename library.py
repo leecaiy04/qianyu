@@ -76,7 +76,7 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None, directories
         try:
             key = directory_key(folder)
             previous = cached_directories.get(prefix)
-            unchanged = (cached_entries and isinstance(previous, dict)
+            unchanged = (os.name != 'nt' and cached_entries and isinstance(previous, dict)
                          and tuple(previous.get('key', ())) == key)
             if unchanged:
                 try:
