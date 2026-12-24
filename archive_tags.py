@@ -1,5 +1,7 @@
 """Offline classification of Qianyu relative paths. Never open document bodies."""
+import hashlib
 import json
+import os
 import re
 import tempfile
 import unicodedata
@@ -8,7 +10,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-from library import scan, scan_scopes
+from library import directory_id, scan, scan_scopes
 from prepare_import import validate_plan
 
 GROUPS = {
@@ -130,3 +132,119 @@ def export(root, output, folder='.'):
         raise ValueError('子目录请用 / 分隔')
     scopes = scan_scopes([folder])
     return analyze(sorted(scan(root, scopes=scopes)), output)
+
+
+def organize(root, folder, mode='preview', revision=None, exclude=None, choices=None, offset=0):
+    if root is None or not isinstance(folder, str) or not folder or any(c in folder for c in '\\:\0'):
+        raise ValueError('请指定库内目录，使用 / 分隔')
+    if mode not in ('preview','confirm','auto') or type(offset) is not int or offset < 0:
+        raise ValueError('无效模式或分页位置')
+    if exclude is None:
+        exclude = []
+    if choices is None:
+        choices = {}
+    if (not isinstance(exclude,list) or not all(isinstance(x,str) for x in exclude)
+            or not isinstance(choices,dict) or not all(isinstance(v,str) for v in choices.values())):
+        raise ValueError('exclude 需为标签名数组，choices 需为问题编号到选项的映射')
+    if mode == 'auto' and choices:
+        raise ValueError('自动模式跳过冲突，指定选项请使用 confirm')
+    scan_scopes([folder])
+    root = root.resolve(strict=True)
+    target = root / folder
+    if root != target and root not in target.parents:
+        raise ValueError('目录必须在资料库内')
+
+    def identity():
+        current = root
+        ids = [directory_id(root)]
+        for part in Path(folder).parts:
+            current = current / part
+            ids.append(directory_id(current))
+        if current.resolve(strict=True) != target:
+            raise ValueError('目录包含链接')
+        return ids
+
+    ids = identity()
+    metadata = target / '.qianyu'
+    destination = metadata / 'plan.json'
+    if os.path.lexists(metadata):
+        directory_id(metadata)
+    if os.path.lexists(destination):
+        raise ValueError('该目录已有 plan.json，已保留原计划')
+    skipped = []
+
+    def skip(path):
+        if path != target and os.path.lexists(path / '.qianyu'):
+            skipped.append(path.relative_to(target).as_posix())
+            return True
+        return False
+
+    entries = scan(target, skip_directory=skip)
+    digest = hashlib.sha256()
+    digest.update(json.dumps([str(target), ids, sorted(skipped)]).encode())
+    counts, definitions, rows, questions, examples = Counter(), {}, [], [], []
+    remaining = set(choices)
+    prefix = target.name if folder == '.' else folder
+    for index,path in enumerate(sorted(entries)):
+        if '\\' in path:
+            raise ValueError('文件名含反斜线，无法生成准确路径')
+        digest.update(json.dumps([path,entries[path]]).encode())
+        result = classify(prefix + '/' + path if prefix else path)
+        hits = result['matches']
+        for conflict in result['conflicts']:
+            key = str(len(questions)+1)
+            questions.append(dict(id=key, path=path, **conflict))
+            if key in choices:
+                remaining.remove(key)
+                name = choices[key]
+                if name not in conflict['candidates']:
+                    raise ValueError('选项不在候选中：' + key)
+                hits.append(dict(name=name,category=conflict['category'],
+                                 color='red' if conflict['category']=='版本/稿件' else 'blue'))
+        names = []
+        for hit in hits:
+            name = hit['name']
+            if name in exclude or hit['category'] in exclude:
+                continue
+            definitions[name] = dict(name=name,category=hit['category'],color=hit['color'],aliases='')
+            names.append(name)
+            counts[name] += 1
+        if names:
+            rows.append(dict(path=path,tags=names))
+        if offset <= index < offset+20:
+            examples.append(dict(path=path,tags=names))
+    if remaining:
+        raise ValueError('未知问题编号，请重新预览')
+    token = digest.hexdigest()
+    summary = dict(scanned=len(entries),matched=len(rows),skipped=len(skipped),
+                   skippedExamples=sorted(skipped)[:20],topTags=counts.most_common(50),
+                   revision=token,questionCount=len(questions),questions=questions[offset:offset+20],
+                   examples=examples,written=False)
+    if mode == 'preview':
+        return summary
+    if mode == 'confirm' and revision != token:
+        raise ValueError('预览缺失或目录已变化，请重新预览')
+    if not rows:
+        return summary
+    plan = dict(format='qianyu-plan-1',tags=list(definitions.values()),folders=[],files=rows)
+    validate_plan(plan)
+    payload = json.dumps(plan,ensure_ascii=False,separators=(',',':')).encode()
+    if len(payload)>16*1024*1024:
+        raise ValueError('计划超过 16 MiB，请按子目录整理')
+    if identity()!=ids:
+        raise ValueError('目标目录已变化')
+    metadata.mkdir(exist_ok=True)
+    metadata_id = directory_id(metadata)
+    temp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=str(metadata), delete=False) as f:
+            temp = Path(f.name)
+            f.write(payload)
+        if identity()!=ids or directory_id(metadata)!=metadata_id:
+            raise ValueError('目标目录已变化')
+        os.link(temp,destination)
+    finally:
+        if temp:
+            temp.unlink()
+    summary.update(written=True,plan=str(destination))
+    return summary

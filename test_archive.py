@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,8 +8,10 @@ from threading import Thread
 import unittest
 
 from ai_client import McpClient
-from archive_mcp import server
-from archive_tags import classify, export
+from archive_mcp import server, invoke
+from archive_tags import classify, export, organize
+from library import Library
+from unittest.mock import patch
 from prepare_import import validate_plan
 
 
@@ -49,12 +52,21 @@ class Archive(unittest.TestCase):
                     export(root, out, scope)
             with self.assertRaises(ValueError):
                 export(root, root/'计划')
-            with server(0, root, out) as srv:
+            for mode in ('auto','confirm'):
+                with self.assertRaisesRegex(ValueError,'allow-write'):
+                    invoke(dict(name='organize_folder',arguments=dict(folder='.',mode=mode)),root,out)
+            with server(0, root, out, allow_write=True) as srv:
                 thread = Thread(target=srv.serve_forever)
                 thread.start()
                 try:
                     client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
-                    self.assertEqual(set(client.discover(lambda:False)), {'preview_tags','export_plan'})
+                    self.assertEqual(set(client.discover(lambda:False)), {'preview_tags','export_plan','organize_folder'})
+                    preview = json.loads(client.call('organize_folder', dict(folder='.')))
+                    self.assertEqual(preview['skippedExamples'], ['甲'])
+                    self.assertFalse(preview['written'])
+                    confirmed = json.loads(client.call('organize_folder',dict(folder='.',mode='confirm',
+                                                                              revision=preview['revision'])))
+                    self.assertTrue(confirmed['written'])
                     result = json.loads(client.call('export_plan', dict(folder='甲')))
                 finally:
                     srv.shutdown()
@@ -63,3 +75,66 @@ class Archive(unittest.TestCase):
             plan = json.loads(Path(result['plan']).read_text(encoding='utf8'))
             self.assertEqual(validate_plan(plan), ({}, {path:{'2025-12-03','要素支付','可研','批复','v1'}}))
             self.assertEqual((root/path).read_bytes(), b'untouched')
+
+    def test_organize_review(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ',XDG_DATA_HOME=tmp,LOCALAPPDATA=tmp):
+            root = Path(tmp)/'库'
+            target = root/'两重'
+            protected = target/'已管理'
+            (protected/'.qianyu').mkdir(parents=True)
+            (protected/'深层').mkdir()
+            (protected/'深层/合同.txt').touch()
+            (target/'初稿定稿V2.pdf').touch()
+            preview = organize(root,'两重')
+            self.assertEqual(preview['scanned'],1)
+            self.assertFalse((target/'.qianyu').exists())
+            (target/'批复.txt').touch()
+            with self.assertRaises(ValueError):
+                organize(root,'两重','confirm',preview['revision'])
+            revision = organize(root,'两重')['revision']
+            with self.assertRaises(ValueError):
+                organize(root,'两重','confirm',revision,choices={'1':'送审稿'})
+            saved = organize(root,'两重','confirm',revision,exclude=['版本/编号'],choices={'1':'定稿'})
+            with self.assertRaises(ValueError):
+                organize(root,'两重','auto')
+            lib = Library(root)
+            try:
+                lib.refresh_index()
+                tags = lib.tags()
+                names = {r['name']:{tags[t]['name'] for t in r['tags']} for r in lib.files()}
+                self.assertEqual(names,{'合同.txt':set(),'批复.txt':{'两重','批复'},'初稿定稿V2.pdf':{'两重','定稿'}})
+                Path(saved['plan']).unlink()
+                lib.refresh_index()
+                self.assertFalse(any(r['tags'] for r in lib.files()))
+            finally:
+                lib.db.close()
+
+    def test_auto(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'初稿定稿合同.txt').touch()
+            (root/'.qianyu/sync').mkdir(parents=True)
+            for folder in ('..','/','a/../b','.qianyu'):
+                with self.assertRaises(ValueError):
+                    organize(root,folder,'auto')
+            result = organize(root,'.','auto')
+            self.assertTrue((root/'.qianyu/sync').exists())
+            self.assertEqual(result['questionCount'],1)
+            self.assertEqual(result['examples'][0]['tags'],['合同'])
+            self.assertTrue(result['written'])
+
+    @unittest.skipIf(os.name=='nt','Windows symlinks need developer mode')
+    def test_links_are_not_targets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'库'
+            root.mkdir()
+            other = Path(tmp)/'外部'
+            other.mkdir()
+            (other/'合同.txt').touch()
+            (root/'子目录').symlink_to(other, target_is_directory=True)
+            with self.assertRaises(OSError):
+                organize(root,'子目录','auto')
+            (root/'.qianyu').symlink_to(other,target_is_directory=True)
+            with self.assertRaises(OSError):
+                organize(root,'.','auto')
+            self.assertEqual(list(other.iterdir()),[other/'合同.txt'])

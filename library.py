@@ -92,7 +92,8 @@ class ScanConfirmation(Exception):
         super().__init__('之前有文件的资料库现在为空。' if empty else '资料库根目录或挂载设备已改变。')
 
 
-def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None, scopes=()):
+def scan(root, cancelled=lambda: False, progress=lambda count: None, directories=None, scopes=(),
+         skip_directory=None):
     entries = {}
     root = os.fspath(root)
     excluded = os.path.normcase(str(data_dir().resolve()))
@@ -118,6 +119,8 @@ def scan(root, cancelled=lambda: False, progress=lambda count: None, directories
             directories.append(folder)
         # A queued directory may have been replaced with a link since its parent was read.
         directory_id(folder)
+        if skip_directory and skip_directory(Path(folder)):
+            continue
         with os.scandir(folder) as listing:
             for item in listing:
                 if cancelled():
@@ -218,6 +221,8 @@ class Library:
                 FOREIGN KEY(file,tag) REFERENCES undo_links(file,tag) ON DELETE CASCADE);
             CREATE TABLE IF NOT EXISTS config_folders(path TEXT NOT NULL, tag INTEGER NOT NULL,
                 source TEXT NOT NULL, PRIMARY KEY(path,tag));
+            CREATE TABLE IF NOT EXISTS config_files(path TEXT NOT NULL, tag INTEGER REFERENCES tags ON DELETE CASCADE,
+                PRIMARY KEY(path,tag));
         """)
 
     def option(self, name, default=None):
@@ -254,7 +259,10 @@ class Library:
         if empty and confirmed != (identity, True):
             raise ScanConfirmation(identity, True)
         # Folder configs are metadata, so reload them even when no file changed.
-        config_changed = self.sync_folder_configs(cancelled)
+        try:
+            config_changed = self.sync_folder_configs(cancelled)
+        except ScanCancelled:
+            return
         # Build on the scanner thread, including for existing libraries.
         self.db.execute('CREATE INDEX IF NOT EXISTS file_identity ON files(dev,inode)')
         before = self.db.total_changes
@@ -271,19 +279,24 @@ class Library:
 
     def sync_folder_configs(self, cancelled=lambda:False):
         """Read read-only .qianyu/tags.json files and rebuild their inherited links."""
-        sources = []
+        from prepare_import import validate_plan
+        sources, plans = [], []
         for directory, names, files in os.walk(self.root):
+            if cancelled():
+                raise ScanCancelled()
+            metadata = Path(directory) / '.qianyu'
+            if '.qianyu' in names and not metadata.is_symlink():
+                for target, filename in ((sources, 'tags.json'), (plans, 'plan.json')):
+                    config = metadata / filename
+                    if not config.is_symlink() and config.is_file():
+                        target.append(config)
             names[:] = [name for name in names
                         if name.lower() not in ('.qianyu', '.qianyu-sync')
                         and not name.startswith('.') and name != '$$TGL.DATA']
-            config = Path(directory) / '.qianyu' / 'tags.json'
-            if config.is_file() and not config.is_symlink():
-                sources.append(config)
         desired = []
         definitions = {}
         warnings = []
-        configs = list(dict.fromkeys([self.root / '.qianyu' / 'tags.json', *sources]))
-        for config in configs:
+        for config in sources:
             if cancelled():
                 raise ScanCancelled()
             try:
@@ -313,26 +326,54 @@ class Library:
                     desired.append((directory,name,config.as_posix()))
             except (OSError,UnicodeError,ValueError,json.JSONDecodeError) as error:
                 warnings.append('%s：%s' % (config.relative_to(self.root), error))
-        previous_warnings = self.option('folder_config_warnings',[])
+        specific = {}
+        for config in plans:
+            if cancelled():
+                raise ScanCancelled()
+            try:
+                with config.open('rb') as stream:
+                    data = stream.read(16*1024*1024+1)
+                if len(data)>16*1024*1024:
+                    raise ValueError('目录计划过大')
+                plan = json.loads(data.decode('utf-8-sig'))
+                rules, files = validate_plan(plan)
+                if rules:
+                    raise ValueError('自动计划只允许逐文件标签')
+                parent = config.parent.parent.relative_to(self.root)
+                for record in plan['tags']:
+                    definitions.setdefault(record['name'].casefold(), tuple(record[k] for k in
+                        ('name','category','color','aliases')))
+                for path,names in files.items():
+                    specific.setdefault((parent/path).as_posix(),set()).update(names)
+            except (OSError,ValueError,RecursionError,TypeError) as error:
+                warnings.append('%s：%s' % (config.relative_to(self.root), error))
+        previous_warnings = self.option('folder_config_warnings')
         with self.db:
             old = set(self.db.execute('SELECT path,tag,source FROM config_folders'))
             self.db.execute('''DELETE FROM folders WHERE EXISTS
                 (SELECT 1 FROM config_folders c WHERE c.path=folders.path AND c.tag=folders.tag)''')
             self.db.execute('DELETE FROM config_folders')
+            keys = {}
             for name,category,color,aliases in definitions.values():
                 row = self.db.execute('SELECT id FROM tags WHERE name=?',(name,)).fetchone()
                 key = row[0] if row else self.db.execute(
                     'INSERT INTO tags(name,category,color,aliases) VALUES(?,?,?,?)',
                     (name,category,color,aliases)).lastrowid
-                for directory,tag_name,source in desired:
-                    if tag_name.casefold() == name.casefold():
-                        self.db.execute('INSERT OR IGNORE INTO folders VALUES(?,?)',(directory,key))
-                        self.db.execute('INSERT OR IGNORE INTO config_folders VALUES(?,?,?)',
-                                         (directory,key,source))
+                keys[name.casefold()] = key
+            for directory,tag_name,source in desired:
+                key = keys[tag_name.casefold()]
+                self.db.execute('INSERT OR IGNORE INTO folders VALUES(?,?)',(directory,key))
+                self.db.execute('INSERT OR IGNORE INTO config_folders VALUES(?,?,?)',(directory,key,source))
+            prior = set(map(tuple,self.db.execute('SELECT path,tag FROM config_files')))
+            wanted = {(path,keys[name.casefold()]) for path,names in specific.items() for name in names}
+            self.db.executemany('DELETE FROM config_files WHERE path=? AND tag=?', prior-wanted)
+            self.db.executemany('INSERT INTO config_files VALUES(?,?)', wanted-prior)
+            if cancelled():
+                raise ScanCancelled()
             if warnings != previous_warnings:
                 self.set_option('folder_config_warnings',warnings)
         current = set(self.db.execute('SELECT path,tag,source FROM config_folders'))
-        return old != current or warnings != previous_warnings
+        return old != current or prior != wanted or warnings != previous_warnings
 
     def sync(self, entries, scopes=(), cancelled=lambda: False):
         def check_cancelled():
@@ -471,6 +512,9 @@ class Library:
                 tags = inherited[parent]
             rows[row['id']] = dict(row, tags=tags, inherited=tags, direct=empty, name=name,
                                    kind=EXTENSIONS.get(name.rpartition('.')[2].lower() if '.' in name else '', '其他'))
+        for item, tag in self.db.execute('SELECT f.id,c.tag FROM config_files c JOIN files f ON f.path=c.path'):
+            rows[item]['inherited'] |= {tag}
+            rows[item]['tags'] = rows[item]['inherited']
         for item, tag in self.db.execute('SELECT file,tag FROM links'):
             row = rows[item]
             row['direct'] |= {tag}

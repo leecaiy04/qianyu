@@ -14,7 +14,7 @@ install -Dm644 qianyu.svg "$pkg/usr/share/icons/hicolor/scalable/apps/qianyu.svg
 set -- main.py library.py widgets.py jobs.py documents.py extensions.py ai_client.py cloud.py nextcloud.py sync_ui.py review.py review_ui.py prepare_import.py qianyu.svg
 install -Dm644 -t "$app" "$@"
 install -Dm644 -t "$app/icons" icons/*.svg icons/LICENSE
-install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md UOS.md HELP.md AUTOTAG.md CODEX-IMPORT.md ROADMAP.md QIANYU-FOLDER-CONFIG.md
+install -Dm644 -t "$pkg/usr/share/doc/qianyu" README.md RESEARCH.md UOS.md HELP.md AUTOTAG.md CODEX-IMPORT.md ROADMAP.md QIANYU-FOLDER-CONFIG.md ARCHIVE-MCP.md
 ln -s ../doc/qianyu/HELP.md "$app/HELP.md"
 chmod 755 "$pkg" "$pkg/DEBIAN"
 mkdir -p dist
