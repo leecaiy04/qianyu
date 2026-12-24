@@ -1,4 +1,5 @@
 import os
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -102,3 +103,26 @@ class Refresh(unittest.TestCase):
             (self.root/'链接').symlink_to(self.doc.parent,target_is_directory=True)
             with self.assertRaises(OSError):
                 self.lib.refresh_index(['链接'])
+
+    def test_nested_folder_config_tags_are_additive(self):
+        config = {
+            'format':'qianyu-folder-1',
+            'tags':[{'name':'项目','category':'工作/项目','color':'blue','aliases':''}]}
+        (self.root/'.qianyu').mkdir()
+        (self.root/'.qianyu/tags.json').write_text(json.dumps(config),encoding='utf8')
+        nested = self.root/'项目/.qianyu'
+        nested.mkdir()
+        nested_config = dict(format='qianyu-folder-1',
+            tags=[{'name':'会议','category':'工作/文种','color':'green','aliases':'纪要'}])
+        (nested/'tags.json').write_text(json.dumps(nested_config),encoding='utf8')
+        self.lib.refresh_index()
+        rows = {row['path']:row for row in self.lib.files()}
+        self.assertEqual({self.lib.tags()[key]['name'] for key in rows['项目/会议/记录.txt']['tags']},
+                         {'项目','会议'})
+        self.assertEqual({self.lib.tags()[key]['name'] for key in rows['项目二/资料.txt']['tags']},
+                         {'项目'})
+        self.assertEqual(self.lib.option('folder_config_warnings'),[])
+        (nested/'tags.json').unlink()
+        self.lib.refresh_index()
+        self.assertEqual({self.lib.tags()[key]['name'] for key in self.lib.files()[0]['tags']},
+                         {'项目'})

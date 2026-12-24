@@ -20,6 +20,7 @@ val batchName = Regex("qy1-[0-9]{15}-[a-f0-9]{32}-[a-f0-9]{64}\\.json")
 val palette=linkedMapOf("blue" to "#3266bd","green" to "#138468","orange" to "#b86314",
     "purple" to "#8251bc","red" to "#c34757","grey" to "#607483","black" to "#343e54")
 data class Label(val name: String,val group: String="",val color: String="blue",val aliases: String="")
+data class FolderConfig(val directory: String, val source: String, val tags: List<Label>)
 val Label.fullPath get() = (group.split('/').map { it.trim() }.filter { it.isNotEmpty() } + name).joinToString("/")
 
 private val inlinePattern=Regex("""(?<![\p{L}\p{N}_/#\\])#([\p{L}\p{N}_-]+(?:/[\p{L}\p{N}_-]+)*)(?![\p{L}\p{N}_/-])""")
@@ -38,19 +39,20 @@ data class FileScope(val query: String="",val starred: Boolean=false,val filter:
                      val label: String?=null,val directory: String="",val period: TagPeriod?=null,
                      val untagged: Boolean=false)
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 4) {
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
-        onUpgrade(db,1,4)
+        onUpgrade(db,1,5)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
         if (old<3) db.execSQL("CREATE TABLE revisions(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
         if (old<4) db.execSQL("CREATE TABLE conflicts(id INTEGER PRIMARY KEY,path TEXT,note TEXT)")
+        if (old<5) db.execSQL("CREATE TABLE config_folders(path TEXT NOT NULL,tag TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(path,tag))")
     }
 
     fun setFolder(directory: String, tags: Set<String>) = transaction { db ->
@@ -67,6 +69,32 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
             while (rows.moveToNext()) rules.getOrPut(rows.getString(0).removeSuffix("/")) { mutableSetOf() }.add(rows.getString(1))
         }
         return rules
+    }
+
+    fun syncFolderConfigs(configs: List<FolderConfig>, warnings: List<String> = emptyList(), scopePrefix: String? = null) = transaction { db ->
+        val bounds = scopePrefix?.let { arrayOf("$it/", "${it}0") }
+        val configWhere = if (bounds == null) "1" else "c.path>=? AND c.path<?"
+        val rowWhere = if (bounds == null) "1" else "path>=? AND path<?"
+        db.execSQL("DELETE FROM folders WHERE EXISTS (SELECT 1 FROM config_folders c WHERE c.path=folders.prefix AND c.tag=folders.tag AND $configWhere)", bounds ?: emptyArray())
+        db.execSQL("DELETE FROM config_folders WHERE $rowWhere", bounds ?: emptyArray())
+        for (config in configs) {
+            require(valid(config.directory))
+            for (label in config.tags) {
+                require(label.name.isNotBlank() && label.name.length<=120 && '/' !in label.name && label.color in palette)
+                val existing = db.rawQuery("SELECT name FROM state WHERE kind='tag' AND path=? AND tag=''",arrayOf(label.name)).use {
+                    if (it.moveToFirst()) it.getString(0) else null
+                }
+                if (existing==null) {
+                    val value=JSONArray().put(label.group).put(label.color).put(label.aliases).toString()
+                    db.execSQL("INSERT OR IGNORE INTO state VALUES(?,?,?,?,?)",arrayOf(label.name,"tag","",value,"config"))
+                }
+                val prefix=if (config.directory.isEmpty()) "" else "${config.directory}/"
+                db.execSQL("INSERT OR IGNORE INTO folders VALUES(?,?)",arrayOf(prefix,label.name))
+                db.execSQL("INSERT OR IGNORE INTO config_folders VALUES(?,?,?)",arrayOf(prefix,label.name,config.source))
+            }
+        }
+        db.execSQL("INSERT OR REPLACE INTO state(path,kind,tag,value,stamp) VALUES('__qianyu__','warning','',?,?)",
+            arrayOf(JSONObject().put("folderConfigs",JSONArray(warnings)).toString(),System.currentTimeMillis().toString()))
     }
 
     private fun transaction(work: (SQLiteDatabase) -> Unit) {

@@ -1,6 +1,7 @@
 import unittest
 
-from library import filter_files, split_query, inline_tags, related_tags, date_span, time_field
+from library import (filter_files, split_query, inline_tags, related_tags, date_span,
+                     time_field, numeric_field, match_tag_expression)
 
 
 class TimeFields(unittest.TestCase):
@@ -42,6 +43,22 @@ class TagSearch(unittest.TestCase):
         self.assertEqual(self.search('tag:工作 细则', {1:set(),2:set()}), [1])
         self.assertEqual(self.search('通告'), [1,3])
         self.assertEqual(self.search('tag:通告'), [])
+
+    def test_recursive_tag_groups_and_numbers(self):
+        expression = dict(op='any',items=[
+            dict(op='all',items=[dict(tags=[1]),dict(tags=[2,4])]),
+            dict(op='all',items=[dict(tags=[3]),dict(op='none',tags=[4])])])
+        self.assertTrue(match_tag_expression({1,2,4},expression))
+        self.assertFalse(match_tag_expression({1,2},expression))
+        tags = {
+            10:dict(name='001',category='序号',aliases=''),
+            11:dict(name='12',category='编号',aliases=''),
+            12:dict(name='2026',category='时间',aliases='')}
+        self.assertEqual(numeric_field(tags[10]),1)
+        self.assertEqual(numeric_field(tags[11]),12)
+        self.assertIsNone(numeric_field(tags[12]))
+        rows = [dict(id=1,tags={10},missing=False),dict(id=2,tags={11},missing=False)]
+        self.assertEqual([row['id'] for row in filter_files(rows,tags,numeric=(2,12))],[2])
 
     def test_inline(self):
         text = r'#工作/公文 #TODO #todo #2026 #一季度 foo#anchor /#section \#跳过 #待办-本周'

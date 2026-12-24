@@ -216,6 +216,8 @@ class Library:
             CREATE TABLE IF NOT EXISTS undo_rule_links(file INTEGER NOT NULL, tag INTEGER NOT NULL,
                 word TEXT NOT NULL, PRIMARY KEY(file,tag),
                 FOREIGN KEY(file,tag) REFERENCES undo_links(file,tag) ON DELETE CASCADE);
+            CREATE TABLE IF NOT EXISTS config_folders(path TEXT NOT NULL, tag INTEGER NOT NULL,
+                source TEXT NOT NULL, PRIMARY KEY(path,tag));
         """)
 
     def option(self, name, default=None):
@@ -251,6 +253,8 @@ class Library:
             'SELECT 1 FROM files WHERE missing=0 LIMIT 1').fetchone())
         if empty and confirmed != (identity, True):
             raise ScanConfirmation(identity, True)
+        # Folder configs are metadata, so reload them even when no file changed.
+        config_changed = self.sync_folder_configs(cancelled)
         # Build on the scanner thread, including for existing libraries.
         self.db.execute('CREATE INDEX IF NOT EXISTS file_identity ON files(dev,inode)')
         before = self.db.total_changes
@@ -258,12 +262,77 @@ class Library:
             moves = self.sync(entries, scopes, cancelled)
         except ScanCancelled:
             return
-        changed = self.db.total_changes != before
+        changed = config_changed or self.db.total_changes != before
         if not scopes and (prior != identity or not self.option('scan_root')):
             with self.db:
                 self.set_option('scan_root', identity)
                 self.db.execute("DELETE FROM preferences WHERE name='scan_manifest'")
         return len(entries), moves, changed
+
+    def sync_folder_configs(self, cancelled=lambda:False):
+        """Read read-only .qianyu/tags.json files and rebuild their inherited links."""
+        sources = []
+        for directory, names, files in os.walk(self.root):
+            names[:] = [name for name in names
+                        if name.lower() not in ('.qianyu', '.qianyu-sync')
+                        and not name.startswith('.') and name != '$$TGL.DATA']
+            config = Path(directory) / '.qianyu' / 'tags.json'
+            if config.is_file() and not config.is_symlink():
+                sources.append(config)
+        desired = []
+        definitions = {}
+        warnings = []
+        configs = list(dict.fromkeys([self.root / '.qianyu' / 'tags.json', *sources]))
+        for config in configs:
+            if cancelled():
+                raise ScanCancelled()
+            try:
+                raw = json.loads(config.read_text(encoding='utf-8-sig'))
+                if not isinstance(raw,dict) or raw.get('format') != 'qianyu-folder-1':
+                    raise ValueError('format 必须为 qianyu-folder-1')
+                records = raw.get('tags',[])
+                if not isinstance(records,list) or not records:
+                    raise ValueError('tags 必须是非空数组')
+                directory = config.parent.parent.resolve().relative_to(self.root).as_posix()
+                directory = '.' if directory == '.' else directory
+                for record in records:
+                    if isinstance(record,str):
+                        record = dict(name=record,category='',color='blue',aliases='')
+                    if not isinstance(record,dict) or set(record) != {'name','category','color','aliases'}:
+                        raise ValueError('每个标签必须包含 name、category、color、aliases')
+                    if not all(isinstance(record.get(field), str)
+                               for field in ('name', 'category', 'color', 'aliases')):
+                        raise ValueError('标签字段必须是文本')
+                    name = record['name'].strip()
+                    category = record['category'].strip()
+                    if (not name or len(name)>120 or '/' in name or name.startswith('#') or
+                            record['color'] not in COLORS or any('\0' in v for v in record.values())):
+                        raise ValueError('标签定义无效：' + name)
+                    definitions.setdefault(name.casefold(), (name,category,record['color'],
+                                                              record['aliases'].strip()))
+                    desired.append((directory,name,config.as_posix()))
+            except (OSError,UnicodeError,ValueError,json.JSONDecodeError) as error:
+                warnings.append('%s：%s' % (config.relative_to(self.root), error))
+        previous_warnings = self.option('folder_config_warnings',[])
+        with self.db:
+            old = set(self.db.execute('SELECT path,tag,source FROM config_folders'))
+            self.db.execute('''DELETE FROM folders WHERE EXISTS
+                (SELECT 1 FROM config_folders c WHERE c.path=folders.path AND c.tag=folders.tag)''')
+            self.db.execute('DELETE FROM config_folders')
+            for name,category,color,aliases in definitions.values():
+                row = self.db.execute('SELECT id FROM tags WHERE name=?',(name,)).fetchone()
+                key = row[0] if row else self.db.execute(
+                    'INSERT INTO tags(name,category,color,aliases) VALUES(?,?,?,?)',
+                    (name,category,color,aliases)).lastrowid
+                for directory,tag_name,source in desired:
+                    if tag_name.casefold() == name.casefold():
+                        self.db.execute('INSERT OR IGNORE INTO folders VALUES(?,?)',(directory,key))
+                        self.db.execute('INSERT OR IGNORE INTO config_folders VALUES(?,?,?)',
+                                         (directory,key,source))
+            if warnings != previous_warnings:
+                self.set_option('folder_config_warnings',warnings)
+        current = set(self.db.execute('SELECT path,tag,source FROM config_folders'))
+        return old != current or warnings != previous_warnings
 
     def sync(self, entries, scopes=(), cancelled=lambda: False):
         def check_cancelled():
@@ -681,8 +750,45 @@ def time_field(tag):
                 return start[0],end[1]
 
 
+def numeric_field(tag):
+    """Return an integer carried by a sequence-like tag, if it has one."""
+    path = tag_path(tag).lstrip('#')
+    category = tag.get('category','').casefold()
+    if not any(word in category for word in ('数字','序号','编号','number','sequence')):
+        if time_field(tag) or not re.fullmatch(r'd{1,12}', tag.get('name','').strip()):
+            return
+    if time_field(tag):
+        return
+    text = tag.get('name','').strip() if any(
+        word in category for word in ('数字','序号','编号','number','sequence')) else path
+    match = re.fullmatch(r'(?:序号|编号|no\.?|#)?\s*0*(\d{1,12})', text, re.I)
+    return int(match.group(1)) if match else None
+
+
+def match_tag_expression(keys, expression):
+    """Evaluate a JSON-safe recursive tag expression against a file's tags."""
+    if not expression:
+        return True
+    op = expression.get('op','all')
+    items = expression.get('items')
+    if items is None:
+        tags = set(expression.get('tags',[]))
+        if op == 'any':
+            return bool(keys & tags)
+        if op == 'none':
+            return not (keys & tags)
+        return tags <= keys
+    values = [match_tag_expression(keys,item) for item in items]
+    if op == 'any':
+        return any(values)
+    if op == 'none':
+        return not any(values)
+    return all(values)
+
+
 def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0,
-                 hits=None, stop=lambda:False, period=None):
+                 hits=None, stop=lambda:False, period=None, tag_expression=None,
+                 numeric=None, period_overlap=False):
     selected = selected or set()
     words, branches = split_query(query)
     conditions = []
@@ -692,7 +798,7 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
         for key,tag in tags.items():
             span = time_field(tag)
             if span and span[0]<=end and span[1]>=start:
-                if (span[0]<start or span[1]>end) and not re.search(r'至|~|～|—|\.\.',tag_path(tag)):
+                if (span[0]<start or span[1]>end) and not period_overlap and not re.search(r'至|~|～|—|\.\.',tag_path(tag)):
                     continue
                 matching.add(key)
         conditions.append((matching,False))
@@ -714,8 +820,16 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
             continue
         if (kind and row['kind'] != kind) or (days and row['modified'] < since):
             continue
-        if selected and not (selected <= keys if match_all else selected & keys):
+        if tag_expression and not match_tag_expression(keys,tag_expression):
             continue
+        if not tag_expression and selected and not (selected <= keys if match_all else selected & keys):
+            continue
+        if numeric:
+            values = {numeric_field(tags[key]) for key in keys if key in tags}
+            values.discard(None)
+            low, high = numeric
+            if not any(low <= value <= high for value in values):
+                continue
         if conditions and any(keys.isdisjoint(matching) != excluded for matching,excluded in conditions):
             continue
         remaining = hits.get(row['id'],words) if hits else words

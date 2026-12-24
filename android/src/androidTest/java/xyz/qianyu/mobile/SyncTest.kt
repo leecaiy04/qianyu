@@ -208,6 +208,25 @@ class SyncTest {
             check(inlineTags("#工作/项目 #TODO #todo #123 a#忽略")==listOf("工作/项目","TODO"))
         }
     }
+
+    @Test fun folderConfigInheritanceIsAdditive() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        context.deleteDatabase("folder-config.db")
+        Library(context,"folder-config").use { db ->
+            db.index(sequenceOf(Entry("tree/根/甲.txt"),Entry("tree/根/子/乙.txt")),true)
+            db.syncFolderConfigs(listOf(FolderConfig("tree/根","tree/根/.qianyu/tags.json",
+                listOf(Label("项目","工作/项目","blue","")))),emptyList(),"tree")
+            db.syncFolderConfigs(listOf(
+                FolderConfig("tree/根","tree/根/.qianyu/tags.json",listOf(Label("项目","工作/项目"))),
+                FolderConfig("tree/根/子","tree/根/子/.qianyu/tags.json",listOf(Label("会议","工作/文种")))),emptyList(),"tree")
+            val rows=db.search("",false,0).associateBy { it.path }
+            check(rows["tree/根/甲.txt"]?.inherited==setOf("项目"))
+            check(rows["tree/根/子/乙.txt"]?.inherited==setOf("项目","会议"))
+            db.syncFolderConfigs(emptyList(),listOf("tree/根/子/.qianyu/tags.json：格式错误"),"tree")
+            check(db.search("",false,0).all { it.inherited==emptySet<String>() })
+            check(db.catalog().any { it.name=="项目" } && db.catalog().any { it.name=="会议" })
+        }
+    }
     @Test fun journalPreferenceUpgrade() {
         val prefs=InstrumentationRegistry.getInstrumentation().targetContext.getSharedPreferences("upgrade-test",0)
         val site="https://example.invalid"

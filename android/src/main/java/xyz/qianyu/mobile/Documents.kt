@@ -15,6 +15,8 @@ import androidx.core.content.FileProvider
 import java.io.File
 import java.util.ArrayDeque
 import java.util.UUID
+import org.json.JSONArray
+import org.json.JSONObject
 
 fun sharedFiles(intent: Intent): List<Uri> {
     val streams = when (intent.action) {
@@ -83,13 +85,17 @@ class Documents(private val context: Context) {
         val queue = ArrayDeque<Pair<String,String>>()
         queue.add(root to "$key/$title")
         val visited = mutableSetOf<String>()
+        val configs=mutableListOf<FolderConfig>()
+        val warnings=mutableListOf<String>()
         library.scan(key,signal,progress) { emit ->
-            walk(tree,columns,queue,visited,signal,progress,emit)
+            walk(tree,columns,queue,visited,signal,progress,emit,configs,warnings)
         }
+        library.syncFolderConfigs(configs,warnings,key)
     }
 
     private fun walk(tree: Uri, columns: Array<String>, queue: ArrayDeque<Pair<String,String>>,
-                     visited: MutableSet<String>, signal: CancellationSignal, progress: (String)->Unit, emit: (Entry)->Unit) {
+                     visited: MutableSet<String>, signal: CancellationSignal, progress: (String)->Unit, emit: (Entry)->Unit,
+                     configs: MutableList<FolderConfig>, warnings: MutableList<String>) {
         while (queue.isNotEmpty()) {
             signal.throwIfCanceled()
             val (id,parent) = queue.removeFirst()
@@ -102,13 +108,56 @@ class Documents(private val context: Context) {
                     check(!Thread.currentThread().isInterrupted)
                     val child = rows.getString(0)
                     val name = rows.getString(1) ?: continue
-                    if (name.startsWith('.') || !valid(name) || '/' in name) continue
+                    if (!valid(name) || '/' in name) continue
                     val path = "$parent/$name"
+                    if (name==".qianyu" && rows.getString(2)==Document.MIME_TYPE_DIR) {
+                        readFolderConfig(tree,child,parent,configs,warnings)
+                        continue
+                    }
+                    if (name.startsWith('.')) continue
                     if (rows.getString(2)==Document.MIME_TYPE_DIR) queue.add(child to path)
                     else emit(Entry(path,DocumentsContract.buildDocumentUriUsingTree(tree,child).toString()))
                 }
                 check(!rows.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "目录尚在加载，请稍后刷新" }
             }
+        }
+    }
+
+    private fun readFolderConfig(tree: Uri, folder: String, directory: String,
+                                 configs: MutableList<FolderConfig>, warnings: MutableList<String>) {
+        val children=DocumentsContract.buildChildDocumentsUriUsingTree(tree,folder)
+        val columns=arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE)
+        try {
+            var configUri: Uri?=null
+            checkNotNull(resolver.query(children,columns,null,null,null)).use { rows ->
+                while (rows.moveToNext()) {
+                    if (rows.getString(1)=="tags.json" && rows.getString(2)!=Document.MIME_TYPE_DIR) {
+                        configUri=DocumentsContract.buildDocumentUriUsingTree(tree,rows.getString(0))
+                        break
+                    }
+                }
+            }
+            if (configUri==null) return
+            val text=checkNotNull(resolver.openInputStream(configUri)).bufferedReader(Charsets.UTF_8).use { it.readText() }
+            require(text.toByteArray().size<=1024*1024) { "tags.json 超过 1 MiB" }
+            val root=JSONObject(text)
+            require(root.optString("format")=="qianyu-folder-1") { "format 必须为 qianyu-folder-1" }
+            val array=root.optJSONArray("tags") ?: throw IllegalArgumentException("tags 必须是数组")
+            require(array.length()>0 && array.length()<=128) { "tags 数量必须为 1 至 128" }
+            val tags=buildList {
+                for (index in 0 until array.length()) {
+                    val record=array.getJSONObject(index)
+                    val name=record.getString("name").trim()
+                    val group=record.getString("category").trim()
+                    val color=record.getString("color")
+                    val aliases=record.getString("aliases").trim()
+                    require(name.isNotEmpty() && name.length<=120 && '/' !in name && name[0]!='#' && color in palette)
+                    add(Label(name,group,color,aliases))
+                }
+            }
+            configs.add(FolderConfig(directory,"$directory/.qianyu/tags.json",tags))
+        } catch (error: Exception) {
+            warnings.add("$directory/.qianyu/tags.json：${error.message ?: "格式错误"}")
         }
     }
 

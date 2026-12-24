@@ -34,8 +34,9 @@ jobs:
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"
           test -x "$RUNNER_TEMP/package/usr/bin/qianyu"
           cmp HELP.md "$RUNNER_TEMP/package/usr/share/qianyu/HELP.md"
+          cmp QIANYU-FOLDER-CONFIG.md "$RUNNER_TEMP/package/usr/share/doc/qianyu/QIANYU-FOLDER-CONFIG.md"
           python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import}.py
-          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import}.py qianyu/HELP.md
+          tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import}.py qianyu/HELP.md qianyu/QIANYU-FOLDER-CONFIG.md
           python3 -m zipfile -e "dist/qianyu-${version}-nas-autotag.zip" "$RUNNER_TEMP/autotag"
           (cd "$RUNNER_TEMP/autotag" && python3 -m unittest test_autotag test_prepare_import)
           cd dist

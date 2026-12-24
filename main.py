@@ -15,7 +15,7 @@ from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
 
 from library import COLORS, TYPES, Library, ScanConfirmation, export_csv, filter_files, scan_scopes, split_query, tag_path
-from library import inline_tags, related_tags, date_span, time_field
+from library import inline_tags, related_tags, date_span, time_field, numeric_field
 from jobs import Channel
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review, request_tags
 from review import rule_counts, rule_removals, rule_review
@@ -92,6 +92,9 @@ class Window(Ui.QMainWindow):
         self.auto_root = None
         self.last_suggestion = None
         self.period = None
+        self.period_overlap = False
+        self.numeric = None
+        self.tag_expression = None
         self.discovery = Channel(self)
         self.suggestions = Channel(self)
         self.suggest_timer = Core.QTimer(self,singleShot=True,interval=850)
@@ -271,6 +274,9 @@ class Window(Ui.QMainWindow):
         self.logic.addItems(['标签：同时包含', '标签：包含任一'])
         self.logic.currentIndexChanged.connect(self.filter)
         layout.addWidget(self.logic)
+        self.advanced_tags = Ui.QPushButton('高级筛选…')
+        self.advanced_tags.clicked.connect(self.edit_tag_filter)
+        layout.addWidget(self.advanced_tags)
         return rail
 
     def make_middle(self):
@@ -317,7 +323,10 @@ class Window(Ui.QMainWindow):
         self.clear = button('x', '清空所有筛选', self.clear_filters)
         self.time_button = Ui.QPushButton('时间标签')
         self.time_button.clicked.connect(self.choose_period)
-        layout.addLayout(line(self.kind, self.days, self.time_button, self.sort, None, self.clear))
+        self.number_button = Ui.QPushButton('数字标签')
+        self.number_button.clicked.connect(self.choose_number)
+        layout.addLayout(line(self.kind, self.days, self.time_button, self.number_button,
+                              self.sort, None, self.clear))
         self.active_tags = label('', 13, ACCENT)
         self.active_tags.setWordWrap(True)
         self.active_tags.setMaximumHeight(46)
@@ -502,6 +511,8 @@ class Window(Ui.QMainWindow):
         self.period = None
         self.time_button.setText('时间标签')
         self.time_button.setToolTip('')
+        self.number_button.setText('数字标签')
+        self.number_button.setToolTip('')
         self.backup_timer.start()
         self.cloud.start(library.option('cloud',{}))
         self.listing.root = library.root
@@ -727,6 +738,7 @@ class Window(Ui.QMainWindow):
         self.only_ids = None
         self.view = number
         self.filters.clear()
+        self.tag_expression = None
         self.show_tags()
         self.filter()
 
@@ -740,7 +752,120 @@ class Window(Ui.QMainWindow):
             self.show_tags()
             self.filter()
         else:
-            item.setExpanded(not item.isExpanded())
+            group = item.data(0, Qt.UserRole+1)
+            if group:
+                keys = {key for key,tag in self.tags.items()
+                        if tag_path(tag).casefold().startswith(group.casefold() + '/')}
+                if keys:
+                    if keys <= self.filters:
+                        self.filters.difference_update(keys)
+                    else:
+                        self.filters.update(keys)
+                    self.tag_expression = None
+                    self.show_tags()
+                    self.filter()
+                else:
+                    item.setExpanded(not item.isExpanded())
+            else:
+                item.setExpanded(not item.isExpanded())
+
+    def edit_tag_filter(self):
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('高级标签筛选')
+        dialog.resize(620, 420)
+        layout = Ui.QVBoxLayout(dialog)
+        help_text = Ui.QLabel('每组输入标签名、完整分组路径或父级路径，用逗号分隔。'
+                              '组内可选全部、任一或排除，组之间可选全部或任一。')
+        help_text.setWordWrap(True)
+        layout.addWidget(help_text)
+        root_op = Ui.QComboBox()
+        root_op.addItems(['所有组都满足（且）','任一组满足（或）'])
+        layout.addWidget(root_op)
+        rows = []
+        container = Ui.QVBoxLayout()
+        layout.addLayout(container)
+        def add_group(op='all', text=''):
+            row = Ui.QWidget()
+            line_layout = Ui.QHBoxLayout(row)
+            line_layout.setContentsMargins(0,0,0,0)
+            mode = Ui.QComboBox()
+            mode.addItems(['组内全部（且）','组内任一（或）','组内排除（非）'])
+            mode.setCurrentIndex({'all':0,'any':1,'none':2}.get(op,0))
+            entry = Ui.QLineEdit(text)
+            entry.setPlaceholderText('例如：工作/项目/甲, 工作/文种/合同')
+            remove = Ui.QPushButton('移除')
+            line_layout.addWidget(mode)
+            line_layout.addWidget(entry,1)
+            line_layout.addWidget(remove)
+            container.addWidget(row)
+            item = (row,mode,entry)
+            rows.append(item)
+            remove.clicked.connect(lambda: remove_group(item))
+            return item
+        def remove_group(item):
+            if len(rows) == 1:
+                item[2].clear()
+                return
+            rows.remove(item)
+            item[0].deleteLater()
+        expression = self.tag_expression
+        if expression:
+            root_op.setCurrentIndex(1 if expression.get('op') == 'any' else 0)
+            initial = expression.get('items',[])
+            for group in initial:
+                names = [tag_path(self.tags[key]) for key in group.get('tags',[]) if key in self.tags]
+                add_group(group.get('op','all'),', '.join(names))
+        elif self.filters:
+            root_op.setCurrentIndex(0 if not self.logic.currentIndex() else 1)
+            add_group('all' if not self.logic.currentIndex() else 'any',
+                      ', '.join(tag_path(self.tags[key]) for key in sorted(self.filters)))
+        else:
+            add_group()
+        add = Ui.QPushButton('添加一组条件')
+        add.clicked.connect(lambda:add_group())
+        layout.addWidget(add)
+        buttons = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Save|Ui.QDialogButtonBox.Cancel|
+                                      Ui.QDialogButtonBox.Reset)
+        buttons.button(Ui.QDialogButtonBox.Save).setText('应用筛选')
+        buttons.button(Ui.QDialogButtonBox.Reset).setText('清空')
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        buttons.button(Ui.QDialogButtonBox.Reset).clicked.connect(lambda:dialog.done(2))
+        layout.addWidget(buttons)
+        result = dialog.exec_()
+        if result == 2:
+            self.tag_expression = None
+            self.filters.clear()
+        elif result:
+            def resolve(text):
+                values = set()
+                for word in re.split(r'[,，;；\n]+',text):
+                    word = word.strip().lstrip('#').casefold()
+                    if not word:
+                        continue
+                    for key,tag in self.tags.items():
+                        path = tag_path(tag).casefold()
+                        if path == word or tag['name'].casefold() == word:
+                            values.add(key)
+                        elif path.startswith(word + '/'):
+                            values.add(key)
+                return values
+            groups = []
+            for _,mode,entry in rows:
+                values = resolve(entry.text())
+                if values:
+                    groups.append({'op':('all','any','none')[mode.currentIndex()],
+                                   'tags':sorted(values)})
+            if groups:
+                self.tag_expression = {'op':'any' if root_op.currentIndex() else 'all',
+                                       'items':groups}
+                self.filters = {key for group in groups for key in group['tags']}
+            else:
+                self.tag_expression = None
+                self.filters.clear()
+        self.show_tags()
+        self.filter()
+        dialog.deleteLater()
 
     def choose_period(self):
         dialog = Ui.QDialog(self)
@@ -758,6 +883,9 @@ class Window(Ui.QMainWindow):
                 field.setDate(Core.QDate.fromString(value,Qt.ISODate))
         form.addRow('日期',start)
         form.addRow('截至',end)
+        overlap = Ui.QCheckBox('包含跨越所选范围的时间标签')
+        overlap.setChecked(self.period_overlap)
+        form.addRow(overlap)
         def change(index):
             start.setDisplayFormat(['yyyy','yyyy-MM','yyyy-MM-dd','yyyy-MM-dd'][index])
             end.setEnabled(index==3)
@@ -781,16 +909,76 @@ class Window(Ui.QMainWindow):
                         Ui.QMessageBox.warning(self,'时间段','结束日期不能早于开始日期')
                         continue
             self.period = period
+            self.period_overlap = overlap.isChecked()
             self.time_button.setText('时间标签 ✓' if period else '时间标签')
-            self.time_button.setToolTip(' 至 '.join(period or ()))
+            self.time_button.setToolTip((' 至 '.join(period or ())) +
+                                        (' · 含跨越标签' if period and self.period_overlap else ''))
             self.filter()
             break
         dialog.deleteLater()
 
+    def choose_number(self):
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('数字标签筛选')
+        form = Ui.QFormLayout(dialog)
+        operation = Ui.QComboBox()
+        operation.addItems(['等于','大于或等于','小于或等于','范围'])
+        low = Ui.QSpinBox()
+        high = Ui.QSpinBox()
+        for field in (low,high):
+            field.setRange(0, 10**12)
+            field.setGroupSeparatorShown(True)
+        form.addRow('条件',operation)
+        form.addRow('数字',low)
+        form.addRow('截至',high)
+        hint = Ui.QLabel('识别序号、编号分组或纯数字标签，时间标签不会参与。')
+        hint.setWordWrap(True)
+        form.addRow(hint)
+        if self.numeric:
+            low.setValue(self.numeric[0])
+            high.setValue(self.numeric[1])
+            operation.setCurrentIndex(0 if self.numeric[0] == self.numeric[1] else 3)
+        def change(index):
+            high.setEnabled(index == 3)
+        operation.currentIndexChanged.connect(change)
+        change(operation.currentIndex())
+        buttons = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Ok|Ui.QDialogButtonBox.Cancel|
+                                      Ui.QDialogButtonBox.Reset)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        buttons.button(Ui.QDialogButtonBox.Reset).clicked.connect(lambda:dialog.done(2))
+        form.addRow(buttons)
+        result = dialog.exec_()
+        if result == 2:
+            self.numeric = None
+        elif result:
+            number = low.value()
+            if operation.currentIndex() == 0:
+                self.numeric = (number,number)
+            elif operation.currentIndex() == 1:
+                self.numeric = (number,10**12)
+            elif operation.currentIndex() == 2:
+                self.numeric = (0,number)
+            elif low.value() <= high.value():
+                self.numeric = (low.value(),high.value())
+            else:
+                Ui.QMessageBox.warning(self,'数字范围','结束数字不能小于开始数字')
+                dialog.deleteLater()
+                return
+        self.number_button.setText('数字标签 ✓' if self.numeric else '数字标签')
+        self.number_button.setToolTip(' 至 '.join(map(str,self.numeric or ())))
+        self.filter()
+        dialog.deleteLater()
+
     def clear_filters(self):
         self.period = None
+        self.period_overlap = False
+        self.numeric = None
+        self.tag_expression = None
         self.time_button.setText('时间标签')
         self.time_button.setToolTip('')
+        self.number_button.setText('数字标签')
+        self.number_button.setToolTip('')
         self.filters.clear()
         self.only_ids = None
         self.search.clear()
@@ -817,6 +1005,9 @@ class Window(Ui.QMainWindow):
         order = self.sort.currentIndex()
         source, tags, subset = self.rows, self.tags, self.only_ids
         period = self.period
+        tag_expression = self.tag_expression
+        numeric = self.numeric
+        period_overlap = self.period_overlap
         if view==4:
             subset = {key:index for index,key in enumerate(self.library.option('opened',[]))}
         words, _ = split_query(query)
@@ -825,7 +1016,8 @@ class Window(Ui.QMainWindow):
         def run(stop):
             hits = search_documents(database,words,stop) if database else None
             rows = []
-            for row in filter_files(source,tags,view,selected,match_all,query,kind,days,hits,stop,period):
+            for row in filter_files(source,tags,view,selected,match_all,query,kind,days,hits,stop,period,
+                                    tag_expression,numeric,period_overlap):
                 if subset is None or row['id'] in subset:
                     rows.append(row)
             if subset is not None:
@@ -861,6 +1053,12 @@ class Window(Ui.QMainWindow):
         self.title.setText('重复文件' if self.only_ids is not None else VIEWS[self.view])
         self.count.setText('%d 项' % len(rows))
         names = '  ·  '.join(self.tags[key]['name'] for key in sorted(self.filters))
+        if self.tag_expression:
+            names = ('高级标签筛选（%s组）' %
+                     ('任一' if self.tag_expression.get('op') == 'any' else '全部')) + (
+                         '  ·  ' + names if names else '')
+        if self.numeric:
+            names += ('  ·  数字 %s 至 %s' % self.numeric)
         self.active_tags.setVisible(bool(names))
         self.active_tags.setText(names)
         self.active_tags.setToolTip(names)
@@ -2092,15 +2290,24 @@ class Window(Ui.QMainWindow):
             return
         saved[name] = dict(view=self.view, tags=sorted(self.filters), query=self.search.text(),
                            options=[combo.currentIndex() for combo in (self.kind,self.days,self.sort,self.logic)],
-                           fulltext=self.fulltext,period=list(self.period) if self.period else None)
+                           fulltext=self.fulltext,period=list(self.period) if self.period else None,
+                           period_overlap=self.period_overlap,numeric=list(self.numeric) if self.numeric else None,
+                           tag_expression=self.tag_expression)
         self.library.configure('filters', saved)
         self.smart_folders()
         self.cloud.changed()
 
     def apply_filter(self, state):
         self.period = state.get('period')
+        self.period_overlap = state.get('period_overlap',False)
+        numeric = state.get('numeric')
+        self.numeric = tuple(numeric) if numeric else None
+        self.tag_expression = state.get('tag_expression')
         self.time_button.setText('时间标签 ✓' if self.period else '时间标签')
-        self.time_button.setToolTip(' 至 '.join(self.period or ()))
+        self.time_button.setToolTip((' 至 '.join(self.period or ())) +
+                                    (' · 含跨越标签' if self.period and self.period_overlap else ''))
+        self.number_button.setText('数字标签 ✓' if self.numeric else '数字标签')
+        self.number_button.setToolTip(' 至 '.join(map(str,self.numeric or ())))
         self.only_ids = None
         self.views.setCurrentRow(state['view'])
         self.filters = set(state['tags']) & self.tags.keys()
