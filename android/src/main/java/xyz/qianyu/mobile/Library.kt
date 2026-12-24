@@ -81,7 +81,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
             require(valid(config.directory))
             for (label in config.tags) {
                 require(label.name.isNotBlank() && label.name.length<=120 && '/' !in label.name && label.color in palette)
-                val existing = db.rawQuery("SELECT name FROM state WHERE kind='tag' AND path=? AND tag=''",arrayOf(label.name)).use {
+                val existing = db.rawQuery("SELECT path FROM state WHERE kind='tag' AND path=? AND tag=''",arrayOf(label.name)).use {
                     if (it.moveToFirst()) it.getString(0) else null
                 }
                 if (existing==null) {
