@@ -29,6 +29,8 @@ jobs:
             exit 1
           fi
           sh build.sh
+          python3 -m zipfile -e "dist/qianyu-${version}-archive-mcp.zip" "$RUNNER_TEMP/archive"
+          (cd "$RUNNER_TEMP/archive" && python3 -m unittest test_archive)
           deb="dist/qianyu_${version}_all.deb"
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"

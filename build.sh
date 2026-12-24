@@ -22,6 +22,9 @@ dpkg-deb --build --root-owner-group -Zxz "$pkg" "dist/qianyu_${version}_all.deb"
 tar -czf "dist/qianyu-${version}-source.tar.gz" --transform='s,^,qianyu/,' \
     --exclude='__pycache__' \
     --mode='u+rwX,go+rX,go-w' "$@" icons packaging build.sh README.md RESEARCH.md UOS.md HELP.md \
-    AUTOTAG.md CODEX-IMPORT.md ROADMAP.md QIANYU-FOLDER-CONFIG.md examples autotag.py test_*.py
+    AUTOTAG.md CODEX-IMPORT.md ROADMAP.md QIANYU-FOLDER-CONFIG.md examples autotag.py test_*.py \
+    archive_mcp.py archive_tags.py ARCHIVE-MCP.md
+python3 -m zipfile -c "dist/qianyu-${version}-archive-mcp.zip" archive_mcp.py archive_tags.py \
+    prepare_import.py library.py ai_client.py test_archive.py ARCHIVE-MCP.md
 python3 -m zipfile -c "dist/qianyu-${version}-nas-autotag.zip" autotag.py prepare_import.py library.py cloud.py \
     ai_client.py documents.py examples AUTOTAG.md CODEX-IMPORT.md test_autotag.py test_prepare_import.py
