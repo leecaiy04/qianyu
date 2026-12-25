@@ -60,7 +60,7 @@ class Archive(unittest.TestCase):
                 thread.start()
                 try:
                     client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
-                    self.assertEqual(set(client.discover(lambda:False)), {'preview_tags','export_plan','organize_folder'})
+                    self.assertEqual(set(client.discover(lambda:False)), {'list_folders','preview_tags','export_plan','organize_folder'})
                     preview = json.loads(client.call('organize_folder', dict(folder='.')))
                     self.assertEqual(preview['skippedExamples'], ['甲'])
                     self.assertFalse(preview['written'])
@@ -75,6 +75,39 @@ class Archive(unittest.TestCase):
             plan = json.loads(Path(result['plan']).read_text(encoding='utf8'))
             self.assertEqual(validate_plan(plan), ({}, {path:{'2025-12-03','要素支付','可研','批复','v1'}}))
             self.assertEqual((root/path).read_bytes(), b'untouched')
+
+    def test_online(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            (root/'项目').mkdir()
+            (root/'项目/可研v1.pdf').touch()
+            (root/'子库/.qianyu').mkdir(parents=True)
+            (root/'子库/下级').mkdir()
+            with self.assertRaises(ValueError):
+                server(0, root, host='test')
+            with server(0, root, host='test', token='a'*48, allow_write=True) as srv:
+                thread = Thread(target=srv.serve_forever)
+                thread.start()
+                try:
+                    client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
+                    with self.assertRaisesRegex(ValueError,'403'):
+                        client.discover(lambda:False)
+                    client.headers['Host'] = 'test'
+                    with self.assertRaisesRegex(ValueError,'401'):
+                        client.discover(lambda:False)
+                    client.token = 'a'*48
+                    self.assertEqual(set(client.discover(lambda:False)), {'list_folders','preview_tags','organize_folder'})
+                    self.assertEqual(json.loads(client.call('list_folders',dict(folder='.')))['folders'], ['项目'])
+                    for name in ('list_folders','organize_folder'):
+                        for path in ('子库/下级','..','/etc'):
+                            with self.assertRaises(ValueError):
+                                client.call(name,dict(folder=path))
+                    result = json.loads(client.call('organize_folder',dict(folder='项目',mode='auto')))
+                    self.assertEqual(result['plan'], '项目/.qianyu/plan.json')
+                    self.assertTrue((root/result['plan']).is_file())
+                finally:
+                    srv.shutdown()
+                    thread.join()
 
     def test_organize_review(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict('os.environ',XDG_DATA_HOME=tmp,LOCALAPPDATA=tmp):

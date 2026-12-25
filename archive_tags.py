@@ -134,7 +134,8 @@ def export(root, output, folder='.'):
     return analyze(sorted(scan(root, scopes=scopes)), output)
 
 
-def organize(root, folder, mode='preview', revision=None, exclude=None, choices=None, offset=0):
+def organize(root, folder, mode='preview', revision=None, exclude=None, choices=None, offset=0,
+             *, protect_children=False):
     if root is None or not isinstance(folder, str) or not folder or any(c in folder for c in '\\:\0'):
         raise ValueError('请指定库内目录，使用 / 分隔')
     if mode not in ('preview','confirm','auto') or type(offset) is not int or offset < 0:
@@ -154,12 +155,14 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
     if root != target and root not in target.parents:
         raise ValueError('目录必须在资料库内')
 
-    def identity():
+    def identity(created=False):
         current = root
         ids = [directory_id(root)]
         for part in Path(folder).parts:
             current = current / part
             ids.append(directory_id(current))
+            if protect_children and not (created and current == target) and os.path.lexists(current / '.qianyu'):
+                raise ValueError('已跳过独立子库')
         if current.resolve(strict=True) != target:
             raise ValueError('目录包含链接')
         return ids
@@ -233,14 +236,14 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         raise ValueError('计划超过 16 MiB，请按子目录整理')
     if identity()!=ids:
         raise ValueError('目标目录已变化')
-    metadata.mkdir(exist_ok=True)
+    metadata.mkdir(exist_ok=not protect_children or target == root)
     metadata_id = directory_id(metadata)
     temp = None
     try:
         with tempfile.NamedTemporaryFile(dir=str(metadata), delete=False) as f:
             temp = Path(f.name)
             f.write(payload)
-        if identity()!=ids or directory_id(metadata)!=metadata_id:
+        if identity(created=True)!=ids or directory_id(metadata)!=metadata_id:
             raise ValueError('目标目录已变化')
         os.link(temp,destination)
     finally:

@@ -1,0 +1,23 @@
+services:
+  archive:
+    image: python:3.12-alpine
+    user: "1000:1000"
+    restart: unless-stopped
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m
+    cpus: 0.75
+    working_dir: /app
+    command: ["python", "-B", "archive_mcp.py", "--root", "/library", "--http", "8765",
+              "--proxy-host", "${MCP_HOST:?set MCP_HOST}", "--token-file", "/run/token", "--allow-write"]
+    volumes:
+      - ./app:/app:ro
+      - ./test-library:/library
+      - ./token:/run/token:ro
+    networks:
+      private:
+        aliases: [qianyu-archive]
+networks:
+  private:
+    internal: true
