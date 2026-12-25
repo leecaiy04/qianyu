@@ -172,7 +172,26 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
             self.wfile.write(body)
 
         def do_GET(self):
-            self.send_error(405)
+            if self.path != '/mcp':
+                return self.send_error(404)
+            accept = self.headers.get('Accept', '').lower()
+            if 'text/html' not in accept or 'text/event-stream' in accept:
+                self.send_response(405)
+                self.send_header('Allow', 'POST')
+                self.end_headers()
+                return
+            body = ('签屿 MCP 服务已连接。工具调用需要令牌。\n\n'
+                    '1. 打开签屿桌面端的「模型与 MCP 设置」。\n'
+                    '2. 将当前完整网址填入「MCP HTTP 端点」。\n'
+                    '3. 在「MCP 密钥（本次）」填写令牌，点击「测试 MCP 并列出工具」。\n\n'
+                    '其他客户端请选择 Streamable HTTP。请勿将令牌放入网址。').encode()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            self.send_header('Vary', 'Accept')
+            self.send_header('Cache-Control', 'no-store')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     return HTTPServer(('0.0.0.0' if online else '127.0.0.1', port), Handler)
 

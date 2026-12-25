@@ -1,4 +1,5 @@
 import json
+from http.client import HTTPConnection
 import os
 from pathlib import Path
 import subprocess
@@ -92,6 +93,16 @@ class Archive(unittest.TestCase):
                     client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
                     with self.assertRaisesRegex(ValueError,'403'):
                         client.discover(lambda:False)
+                    for accept, status in [('text/html', 200), ('text/event-stream', 405)]:
+                        conn = HTTPConnection('127.0.0.1', srv.server_port)
+                        conn.request('GET', '/mcp', headers={'Accept': accept, 'Host': 'test'})
+                        response = conn.getresponse()
+                        self.assertEqual(response.status, status)
+                        body = response.read().decode()
+                        if status == 200:
+                            self.assertIn('模型与 MCP 设置', body)
+                            self.assertNotIn('a'*48, body)
+                        conn.close()
                     client.headers['Host'] = 'test'
                     with self.assertRaisesRegex(ValueError,'401'):
                         client.discover(lambda:False)
