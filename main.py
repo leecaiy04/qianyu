@@ -27,6 +27,8 @@ from documents import (IMAGES, available_path, clear_documents, duplicates, extr
 from extensions import local_model, publish, rank_tags, windows_menu
 from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, HelpDialog, TagEditor, TagTree, button,
                      file_size, file_symbol, icon, label, line, modified, preview)
+from app_version import VERSION, RELEASE_URL
+from updater import check as check_update
 
 
 VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件','最近打开']
@@ -2085,6 +2087,35 @@ class Window(Ui.QMainWindow):
     def help(self):
         return self.open_help()
 
+    def check_for_update(self):
+        dialog = Ui.QProgressDialog('正在检查签屿更新…', '取消', 0, 0, self)
+        dialog.setWindowTitle('签屿更新')
+        dialog.setWindowModality(Qt.WindowModal)
+        dialog.setAutoClose(False)
+        dialog.show()
+        def work(stop):
+            if stop():
+                return None
+            return check_update()
+        def done(result, error):
+            dialog.close()
+            dialog.deleteLater()
+            if error:
+                Ui.QMessageBox.warning(self, '检查更新失败', '当前版本：%s\n%s' % (VERSION, error))
+                return
+            if not result['newer']:
+                Ui.QMessageBox.information(self, '签屿更新', '当前已经是最新版本。\n当前版本：%s' % VERSION)
+                return
+            box = Ui.QMessageBox(Ui.QMessageBox.Information, '发现新版本',
+                                 '当前版本：%s\n最新版本：%s\n%s' %
+                                 (VERSION, result['latest'], result['name']), parent=self)
+            download = box.addButton('打开下载页', Ui.QMessageBox.AcceptRole)
+            box.addButton('稍后', Ui.QMessageBox.RejectRole)
+            box.exec_()
+            if box.clickedButton() is download:
+                Gui.QDesktopServices.openUrl(Core.QUrl(result['url']))
+        self.discovery.submit(work, done)
+
     def open_help(self, query=''):
         dialog = self.findChild(HelpDialog)
         if dialog is None:
@@ -2363,6 +2394,9 @@ class Window(Ui.QMainWindow):
         menu.addAction('AI 快速开始…', self.ai_quick_start)
         menu.addAction('模型与 MCP 设置…', self.ai_settings).setEnabled(idle)
         menu.addAction('帮助与使用教程…', self.help)
+        menu.addAction('检查更新…', self.check_for_update)
+        menu.addAction('关于签屿', lambda: Ui.QMessageBox.information(
+            self, '关于签屿', '签屿文件标签管理\n当前版本：%s\n下载页：%s' % (VERSION, RELEASE_URL)))
         menu.addAction('调用 MCP 工具…', self.mcp_tools).setEnabled(idle)
         if self.tool_job.current:
             menu.addAction('停止后台任务', self.stop_tool)

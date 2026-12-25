@@ -1,4 +1,6 @@
-# 签屿 1.9.7
+# 签屿 1.9.8
+
+在桌面端「… → 检查更新」或安卓端「资料库设置 → 检查更新」查看版本。发现新版本后由用户打开 GitHub 下载页，应用不会后台安装。
 
 桌面端按 F5 可读取 [归档 MCP](ARCHIVE-MCP.md) 生成的逐文件标签。整理指定目录时，已有 .qianyu 的子目录会整棵跳过。
 
@@ -61,7 +63,7 @@ Android 1.9.5-alpha18 支持时间标签筛选、模型刷新、使用教程、�
 
 ## 在 Windows 上启动
 
-从 GitHub Release 下载 `Qianyu-1.9.5-windows-x64.exe`，双击运行。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.9.5-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
+从 GitHub Release 下载 `Qianyu-1.9.8-windows-x64.exe`，双击运行。面向 Windows 10/11 x64，已包含 Python 与 Qt，无需管理员权限。程序未签名，请遵守单位安装策略。可在 PowerShell 用 `Get-FileHash .\Qianyu-1.9.8-windows-x64.exe` 与同包 `SHA256SUMS` 核对。PDF 首页预览需要系统 PATH 中另有 `pdftoppm.exe`。
 
 索引在 `%LOCALAPPDATA%\Qianyu`，不会跟随 EXE 移动。跨系统迁移时在旧库导出 JSON，复制原文件并保持目录结构不变，在新系统打开库扫描后合并 JSON。路径使用 `/` 保存，两端文件名大小写应保持一致。两套系统不直接共享 SQLite 文件。
 
@@ -72,7 +74,7 @@ Android 1.9.5-alpha18 支持时间标签筛选、模型刷新、使用教程、�
 在安装包所在目录中执行：
 
 ```sh
-sudo apt install ./qianyu_1.9.5_all.deb
+sudo apt install ./qianyu_1.9.8_all.deb
 qianyu
 ```
 

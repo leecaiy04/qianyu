@@ -9,8 +9,8 @@ android {
         applicationId 'xyz.qianyu.mobile'
         minSdk 26
         targetSdk 36
-        versionCode 10905
-        versionName '1.9.5-alpha18'
+        versionCode 10908
+        versionName '1.9.8-alpha19'
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
     }
 }

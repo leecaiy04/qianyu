@@ -20,10 +20,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Verify local tag suggestions
-        run: python3 -m unittest test_recommend test_ai_client test_tag_search test_prepare_import test_autotag test_review test_scan_cache test_documents test_rules
+        run: python3 -m unittest test_recommend test_ai_client test_tag_search test_prepare_import test_autotag test_review test_scan_cache test_documents test_rules test_updater
       - name: Build and verify packages
         run: |
           version=$(awk '/^Version:/ {print $2}' packaging/control)
+          test "$(python3 -c 'from app_version import VERSION; print(VERSION)')" = "$version"
           if [[ $GITHUB_REF_TYPE == tag && $GITHUB_REF_NAME != "v$version" ]]; then
             echo "::error::Expected tag v$version from packaging/control"
             exit 1
@@ -38,7 +39,7 @@ jobs:
           test -x "$RUNNER_TEMP/package/usr/bin/qianyu"
           cmp HELP.md "$RUNNER_TEMP/package/usr/share/qianyu/HELP.md"
           cmp QIANYU-FOLDER-CONFIG.md "$RUNNER_TEMP/package/usr/share/doc/qianyu/QIANYU-FOLDER-CONFIG.md"
-          python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import}.py
+          python3 -m py_compile "$RUNNER_TEMP/package/usr/share/qianyu/"{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import,app_version,updater}.py
           tar -tzf "dist/qianyu-${version}-source.tar.gz" qianyu/{main,library,widgets,jobs,documents,extensions,ai_client,cloud,nextcloud,sync_ui,review,review_ui,prepare_import}.py qianyu/HELP.md qianyu/QIANYU-FOLDER-CONFIG.md
           python3 -m zipfile -e "dist/qianyu-${version}-nas-autotag.zip" "$RUNNER_TEMP/autotag"
           (cd "$RUNNER_TEMP/autotag" && python3 -m unittest test_autotag test_prepare_import)

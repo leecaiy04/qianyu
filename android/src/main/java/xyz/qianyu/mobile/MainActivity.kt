@@ -12,9 +12,15 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.*
+import android.content.ActivityNotFoundException
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONArray
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
+    private val appVersion = BuildConfig.VERSION_NAME
+    private val releasePage = "https://github.com/leecaiy04/qianyu/releases/latest"
     private val worker = Executors.newSingleThreadExecutor()
     private val documents by lazy { Documents(applicationContext) }
     private var rules = emptyMap<String,Set<String>>()
@@ -61,6 +67,54 @@ class MainActivity : Activity() {
         setOnClickListener { if (!busy) click() }
     }
     private fun message(text: String) = Toast.makeText(this,text,Toast.LENGTH_LONG).show()
+
+    private fun openReleasePage(url: String = releasePage) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+        catch (_: ActivityNotFoundException) { message("没有可用的浏览器") }
+    }
+
+    private fun checkForUpdate() {
+        val loading=AlertDialog.Builder(this).setTitle("签屿更新")
+            .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
+        worker.execute {
+            val result=runCatching {
+                val request=Request.Builder().url("https://api.github.com/repos/leecaiy04/qianyu/releases?per_page=20")
+                    .header("Accept","application/vnd.github+json").header("User-Agent","Qianyu/$appVersion").build()
+                OkHttpClient().newCall(request).execute().use { response ->
+                    check(response.isSuccessful) { "GitHub 返回 HTTP ${response.code}" }
+                    val releases=JSONArray(response.body!!.string())
+                    var tag=""; var name=""; var url=releasePage
+                    for (index in 0 until releases.length()) {
+                        val item=releases.getJSONObject(index)
+                        if (item.optBoolean("draft") || !item.has("tag_name")) continue
+                        val candidate=item.getString("tag_name")
+                        if (versionKey(candidate)>versionKey(tag)) {
+                            tag=candidate; name=item.optString("name",candidate); url=item.optString("html_url",releasePage)
+                        }
+                    }
+                    check(tag.isNotEmpty()) { "没有找到可用版本" }
+                    UpdateResult(tag.removePrefix("v"),name,url,versionKey(tag)>versionKey(appVersion))
+                }
+            }
+            runOnUiThread {
+                if (isDestroyed || isFinishing) return@runOnUiThread
+                loading.dismiss()
+                result.onSuccess { update ->
+                    if (!update.newer) AlertDialog.Builder(this).setTitle("签屿更新")
+                        .setMessage("当前已经是最新版本。\n当前版本：$appVersion").setPositiveButton("关闭",null).show()
+                    else AlertDialog.Builder(this).setTitle("发现新版本")
+                        .setMessage("当前版本：$appVersion\n最新版本：${update.version}\n${update.name}")
+                        .setPositiveButton("打开下载页") { _,_ -> openReleasePage(update.url) }
+                        .setNegativeButton("稍后",null).show()
+                }.onFailure { error -> message("检查更新失败：${error.message ?: "网络错误"}") }
+            }
+        }
+    }
+
+    private fun versionKey(value: String): List<Int> = Regex("\\d+").findAll(value).map { it.value.toInt() }
+        .toList().let { it + List((3-it.size).coerceAtLeast(0)) { 0 } }.take(3)
+
+    private data class UpdateResult(val version: String,val name: String,val url: String,val newer: Boolean)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
@@ -1007,8 +1061,9 @@ class MainActivity : Activity() {
             "AI 推荐标签","AI 快速开始","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         options.add("帮助与使用教程")
+        options.add("检查更新（当前 $appVersion）")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
-            if (index==options.lastIndex) tutorial() else if (index==1) connect() else if (index==2) {
+            if (index==options.lastIndex) checkForUpdate() else if (index==options.lastIndex-1) tutorial() else if (index==1) connect() else if (index==2) {
                 val paths=rules.keys.toList()
                 if (paths.isEmpty()) message("当前资料库没有目录标签") else {
                     AlertDialog.Builder(this).setTitle("目录标签").setItems(paths.map { folderLabel(it) }.toTypedArray()) { _,position ->
