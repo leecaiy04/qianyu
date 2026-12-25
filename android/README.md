@@ -2,7 +2,7 @@
 
 本版本支持资料库中的 `.qianyu/tags.json` 文件夹配置。配置只读，不会修改原文件。根目录配置会被所有子目录继承，子目录配置会追加到父级，删除或修正配置后重新扫描即可刷新。配置错误只显示为扫描提示，不会阻止普通文件进入索引。
 
-在「资料库设置」中可以查看当前版本并手动检查 GitHub Release。发现新版本后点「打开下载页」，由系统浏览器下载并按系统提示安装。应用不会后台下载、强制安装或上传设备信息。
+在「资料库设置」中可以查看当前版本并手动检查 GitHub Release。发现新版本后点「下载 APK」，由系统浏览器下载并按系统提示安装。应用不会后台下载、强制安装或上传设备信息。
 
 在「… → AI 推荐标签」选择所有筛选结果、一个目录及其子目录或整个资料库。长按选择文件后点「下一步」也可直接推荐。默认只发送文件名、候选标签名和临时编号，可单独勾选备注。按每次最多 1、5、10、20 或 32 个文件逐批请求，较长内容自动拆分。收到的结果按编号核对，忽略无效编号和候选外标签。累计三批失败或整批无效会停止，已完成的建议可继续复核。
 
@@ -56,4 +56,4 @@ Android 8.0 及以上。使用同一签名的 alpha2 可直接覆盖升级。alp
 
 使用 JDK 17、Android SDK 36 和 Gradle 9.3.1，在仓库根目录执行 `gradle -p android assembleDebug`。集成测试需要由工作流生成的桌面样本和 Android 模拟器。
 
-GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.9.5-alpha18-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。
+GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.9.8-alpha19-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。

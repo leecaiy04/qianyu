@@ -20,7 +20,7 @@ import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
     private val appVersion = BuildConfig.VERSION_NAME
-    private val releasePage = "https://github.com/leecaiy04/qianyu/releases/latest"
+    private val releasePage = "https://github.com/leecaiy04/qianyu/releases"
     private val worker = Executors.newSingleThreadExecutor()
     private val documents by lazy { Documents(applicationContext) }
     private var rules = emptyMap<String,Set<String>>()
@@ -74,47 +74,42 @@ class MainActivity : Activity() {
     }
 
     private fun checkForUpdate() {
+        val request=Request.Builder().url("https://api.github.com/repos/leecaiy04/qianyu/releases?per_page=50")
+            .header("Accept","application/vnd.github+json").header("User-Agent","Qianyu").build()
+        val call=OkHttpClient.Builder().callTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
+            .build().newCall(request)
         val loading=AlertDialog.Builder(this).setTitle("签屿更新")
             .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
-        worker.execute {
+        loading.setOnDismissListener { call.cancel() }
+        Thread {
             val result=runCatching {
-                val request=Request.Builder().url("https://api.github.com/repos/leecaiy04/qianyu/releases?per_page=20")
-                    .header("Accept","application/vnd.github+json").header("User-Agent","Qianyu/$appVersion").build()
-                OkHttpClient().newCall(request).execute().use { response ->
-                    check(response.isSuccessful) { "GitHub 返回 HTTP ${response.code}" }
-                    val releases=JSONArray(response.body!!.string())
-                    var tag=""; var name=""; var url=releasePage
-                    for (index in 0 until releases.length()) {
-                        val item=releases.getJSONObject(index)
-                        if (item.optBoolean("draft") || !item.has("tag_name")) continue
-                        val candidate=item.getString("tag_name")
-                        if (versionKey(candidate)>versionKey(tag)) {
-                            tag=candidate; name=item.optString("name",candidate); url=item.optString("html_url",releasePage)
-                        }
-                    }
-                    check(tag.isNotEmpty()) { "没有找到可用版本" }
-                    UpdateResult(tag.removePrefix("v"),name,url,versionKey(tag)>versionKey(appVersion))
+                call.execute().use { response ->
+                    check(response.isSuccessful)
+                    val source=checkNotNull(response.body).source()
+                    check(!source.request(4000001L))
+                    androidUpdate(JSONArray(source.readUtf8()),appVersion)
                 }
             }
             runOnUiThread {
-                if (isDestroyed || isFinishing) return@runOnUiThread
+                if (isDestroyed || isFinishing || !loading.isShowing) return@runOnUiThread
                 loading.dismiss()
-                result.onSuccess { update ->
-                    if (!update.newer) AlertDialog.Builder(this).setTitle("签屿更新")
-                        .setMessage("当前已经是最新版本。\n当前版本：$appVersion").setPositiveButton("关闭",null).show()
-                    else AlertDialog.Builder(this).setTitle("发现新版本")
-                        .setMessage("当前版本：$appVersion\n最新版本：${update.version}\n${update.name}")
-                        .setPositiveButton("打开下载页") { _,_ -> openReleasePage(update.url) }
-                        .setNegativeButton("稍后",null).show()
-                }.onFailure { error -> message("检查更新失败：${error.message ?: "网络错误"}") }
+                val update=result.getOrNull()
+                val box=AlertDialog.Builder(this).setTitle("签屿更新")
+                    .setNeutralButton("查看发布页") { _,_ -> openReleasePage() }
+                    .setNegativeButton("关闭",null)
+                val status=when {
+                    result.isFailure -> "检查失败，请检查网络或稍后重试"
+                    update==null -> "未找到可用的安卓安装包"
+                    update.newer -> {
+                        box.setPositiveButton("下载 APK") { _,_ -> openReleasePage(update.url) }
+                        "发现新版本：${update.version}"
+                    }
+                    else -> "最新可用版本：${update.version}\\n暂无更新"
+                }
+                box.setMessage("当前版本：$appVersion\\n$status").show()
             }
-        }
+        }.start()
     }
-
-    private fun versionKey(value: String): List<Int> = Regex("\\d+").findAll(value).map { it.value.toInt() }
-        .toList().let { it + List((3-it.size).coerceAtLeast(0)) { 0 } }.take(3)
-
-    private data class UpdateResult(val version: String,val name: String,val url: String,val newer: Boolean)
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)

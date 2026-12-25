@@ -98,6 +98,7 @@ class Window(Ui.QMainWindow):
         self.numeric = None
         self.tag_expression = None
         self.discovery = Channel(self)
+        self.updates = Channel(self)
         self.suggestions = Channel(self)
         self.suggest_timer = Core.QTimer(self,singleShot=True,interval=850)
         self.suggest_timer.timeout.connect(self.suggest)
@@ -239,6 +240,10 @@ class Window(Ui.QMainWindow):
                               button('circle-help','帮助与使用教程 (F1)',self.help),
                               button('folder-plus','打开资料库',self.choose)))
         layout.addSpacing(10)
+        version = Ui.QPushButton('v%s · 检查更新' % VERSION)
+        version.setFlat(True)
+        version.clicked.connect(self.check_for_update)
+        layout.addWidget(version)
         self.folders = Ui.QComboBox()
         self.folders.addItem('选择资料库')
         self.folders.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -2093,28 +2098,39 @@ class Window(Ui.QMainWindow):
         dialog.setWindowModality(Qt.WindowModal)
         dialog.setAutoClose(False)
         dialog.show()
-        def work(stop):
-            if stop():
-                return None
-            return check_update()
+        dialog.canceled.connect(self.updates.cancel)
+        dialog.canceled.connect(dialog.deleteLater)
         def done(result, error):
-            dialog.close()
+            dialog.reset()
             dialog.deleteLater()
+            box = Ui.QMessageBox(self)
+            box.setTextFormat(Qt.PlainText)
+            box.setWindowTitle('签屿更新')
+            box.setText('当前版本：%s' % VERSION)
+            download = None
             if error:
-                Ui.QMessageBox.warning(self, '检查更新失败', '当前版本：%s\n%s' % (VERSION, error))
-                return
-            if not result['newer']:
-                Ui.QMessageBox.information(self, '签屿更新', '当前已经是最新版本。\n当前版本：%s' % VERSION)
-                return
-            box = Ui.QMessageBox(Ui.QMessageBox.Information, '发现新版本',
-                                 '当前版本：%s\n最新版本：%s\n%s' %
-                                 (VERSION, result['latest'], result['name']), parent=self)
-            download = box.addButton('打开下载页', Ui.QMessageBox.AcceptRole)
-            box.addButton('稍后', Ui.QMessageBox.RejectRole)
+                box.setInformativeText('检查失败，请稍后重试。\n' + error[:200])
+            else:
+                channel = '试用版' if result['prerelease'] else '正式版'
+                detail = '最新可用版本：%s（%s）' % (result['latest'],channel)
+                if result['newer']:
+                    download = box.addButton('下载安装包', Ui.QMessageBox.ActionRole)
+                    detail += '\n' + result['file']
+                else:
+                    detail += '\n暂无更新'
+                box.setInformativeText(detail)
+            page = box.addButton('查看发布页', Ui.QMessageBox.ActionRole)
+            box.addButton('关闭', Ui.QMessageBox.RejectRole)
             box.exec_()
-            if box.clickedButton() is download:
-                Gui.QDesktopServices.openUrl(Core.QUrl(result['url']))
-        self.discovery.submit(work, done)
+            if box.clickedButton() is page:
+                url = RELEASE_URL if error else result['url']
+            elif download and box.clickedButton() is download:
+                url = result['download']
+            else:
+                return
+            if not Gui.QDesktopServices.openUrl(Core.QUrl(url)):
+                Ui.QMessageBox.warning(self,'无法打开浏览器',url)
+        self.updates.submit(lambda stop:check_update(), done)
 
     def open_help(self, query=''):
         dialog = self.findChild(HelpDialog)
@@ -2558,7 +2574,7 @@ class Window(Ui.QMainWindow):
         self.listing.stop_images()
         for timer in (self.watch_timer,self.preview_timer,self.debounce,self.note_timer,self.suggest_timer):
             timer.stop()
-        for channel in (self.query_job,self.preview_job,self.tool_job,self.discovery,self.suggestions):
+        for channel in (self.query_job,self.preview_job,self.tool_job,self.discovery,self.suggestions,self.updates):
             channel.cancel()
         if self.pdf:
             self.pdf.kill()

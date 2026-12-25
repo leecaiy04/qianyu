@@ -2,6 +2,7 @@ plugins {
     id 'com.android.application' version '9.1.0'
 }
 
+    buildFeatures { buildConfig = true }
 android {
     namespace 'xyz.qianyu.mobile'
     compileSdk 36

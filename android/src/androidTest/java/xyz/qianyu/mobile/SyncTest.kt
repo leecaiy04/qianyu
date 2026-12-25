@@ -21,6 +21,15 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class SyncTest {
+    @Test fun updatePackages() {
+        val releases=JSONArray("""[{"tag_name":"v3.0.0","assets":[]},
+            {"tag_name":"v2.0.0","assets":[{"name":"Qianyu-2.0.0-unsigned.apk","state":"uploaded"}]},
+            {"tag_name":"android-v1.9.8-alpha20","assets":[{"name":"Qianyu-1.9.8-alpha20.apk","state":"uploaded"}]}]""")
+        val update=checkNotNull(androidUpdate(releases,"1.9.8-alpha19"))
+        check(update.newer && update.version=="1.9.8-alpha20")
+        check(androidUpdate(releases,"1.9.8")?.newer==false)
+        check(androidUpdate(JSONArray(),"1.9.8")==null)
+    }
     private fun testGateway(answer: (JSONArray)->JSONArray): RecommendationGateway {
         val mock=OkHttpClient.Builder().addInterceptor { chain ->
             val bytes=Buffer()
