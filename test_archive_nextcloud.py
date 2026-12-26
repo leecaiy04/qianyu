@@ -20,6 +20,9 @@ class FakeDrive:
     def catalog(self):
         return self.labels.copy()
 
+    def file_tags(self,identifier):
+        return {key:name for name,key in self.labels.items() if (identifier,key) in self.links}
+
     def props(self,path,fields,strict):
         assert strict and path.startswith('files/demo/资料/')
         prefix = path[len('files/demo/资料/'):]
@@ -215,3 +218,49 @@ class Remote(unittest.TestCase):
         self.call(name=tool,page=1,mode='confirm',revision=first['revision'])
         self.assertEqual(self.call(name=tool,page=1)['pending'],0)
         self.assertEqual(self.call(name=tool,page=2),last)
+
+    def test_one_writer_per_file(self):
+        from threading import get_ident
+        self.cfg['native']=True
+        self.call(mode='confirm',revision=self.call()['revision'],approved=['项目/阶段','版本/编号'])
+        tool='nextcloud_publish_tags'
+        writers=[]
+        request=self.drive.request
+        def track(method,path,*args,**kwargs):
+            if path.startswith('systemtags-relations/files/'):
+                writers.append(get_ident())
+            return request(method,path,*args,**kwargs)
+        self.drive.request=track
+        done=self.call(name=tool,mode='confirm',revision=self.call(name=tool)['revision'])
+        self.assertEqual(done['verified'],2)
+        self.assertEqual(len(writers),2)
+        self.assertEqual(len(set(writers)),1)
+
+    def test_incomplete_directory_labels(self):
+        self.cfg['native']=True
+        self.call(mode='confirm',revision=self.call()['revision'],approved=['项目/阶段','版本/编号'])
+        tool='nextcloud_publish_tags'
+        props=self.drive.props
+        def truncated(*args,**kwargs):
+            rows=props(*args,**kwargs)
+            for fields in rows.values():
+                if NC+'system-tags' in fields:
+                    del fields[NC+'system-tags'][1:]
+            return rows
+        self.drive.props=truncated
+        done=self.call(name=tool,mode='confirm',revision=self.call(name=tool)['revision'])
+        self.assertEqual(done['verified'],2)
+        self.assertEqual(self.call(name=tool)['pending'],0)
+
+    def test_unverified_conflict_stops(self):
+        self.cfg['native']=True
+        self.call(mode='confirm',revision=self.call()['revision'],approved=['项目/阶段'])
+        tool='nextcloud_publish_tags'
+        request=self.drive.request
+        def conflict(method,path,*args,**kwargs):
+            if path.startswith('systemtags-relations/files/'):
+                return 409,b''
+            return request(method,path,*args,**kwargs)
+        self.drive.request=conflict
+        self.call(name=tool,mode='confirm',revision=self.call(name=tool)['revision'],error=True)
+        self.assertEqual(self.call(name=tool)['pending'],1)

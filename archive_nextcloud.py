@@ -230,6 +230,10 @@ class NextcloudArchive:
             path = row['path']
             if path not in files:
                 continue
+            wanted = {n for n in row['tags'] if groups[n] in selected}
+            # Nextcloud may return only a subset of a file's tags in directory listings.
+            if web[path] and wanted-web[path]:
+                web[path].update(self.dav.file_tags(files[path][0]).values())
             for name in row['tags']:
                 if groups[name] in selected and name not in web[path]:
                     pending.append((path,files[path][0],name))
@@ -270,12 +274,16 @@ class NextcloudArchive:
         connections = local()
         clients = []
         def apply(entry):
-            _,file_id,name = entry
+            file_id,labels = entry
             if not hasattr(connections,'dav'):
                 connections.dav = copy(self.dav)
                 connections.dav.connection = None
                 clients.append(connections.dav)
-            connections.dav.request('PUT','systemtags-relations/files/'+file_id+'/'+catalog[name],(201,204),b'')
+            for name in labels:
+                status,_ = connections.dav.request('PUT','systemtags-relations/files/'+file_id+'/'+catalog[name],(201,204,409),b'')
+                if status==409 and connections.dav.file_tags(file_id).get(catalog[name])!=name:
+                    raise ValueError('标签关联冲突，未能确认同一文件已有该标签')
+            return len(labels)
         try:
             with ThreadPoolExecutor(max_workers=2) as pool:
                 for directory,batch in folders.items():
@@ -286,16 +294,27 @@ class NextcloudArchive:
                             text(current[leaf],DAV+'getetag')!=files[str(PurePosixPath(directory)/leaf)][1]
                             for leaf,file_id,_ in batch):
                         raise ValueError('文件已移动或出现独立子库，请重新预览')
-                    for offset in range(0,len(batch),16):
-                        for _ in pool.map(apply,batch[offset:offset+16]):
-                            summary['added'] += 1
+                    # Keep all changes to a given file on one worker.
+                    grouped = defaultdict(list)
+                    for _,file_id,name in batch:
+                        grouped[file_id].append(name)
+                    jobs = list(grouped.items())
+                    for offset in range(0,len(jobs),16):
+                        for added in pool.map(apply,jobs[offset:offset+16]):
+                            summary['added'] += added
                         if self.progress:
                             self.progress('已提交 %d/%d 条关联' % (summary['added'],len(pending)))
                     readback = self.dav.props(parent,PROPS+'<nc:system-tags/>',strict=True)
+                    confirmed = {}
                     for leaf,file_id,name in batch:
                         fields = readback.get(leaf,{})
-                        if (text(fields,OC+'fileid')!=file_id or NC+'system-tags' not in fields or
-                                name not in {t.text for t in fields[NC+'system-tags'].findall(NC+'system-tag')}):
+                        if text(fields,OC+'fileid')!=file_id:
+                            raise ValueError('文件标识已改变，已暂停')
+                        if NC+'system-tags' in fields and name in {t.text for t in fields[NC+'system-tags'].findall(NC+'system-tag')}:
+                            continue
+                        if file_id not in confirmed:
+                            confirmed[file_id] = self.dav.file_tags(file_id)
+                        if confirmed[file_id].get(catalog[name])!=name:
                             raise ValueError('云端关联回读不一致，已暂停，请重新预览差异')
         finally:
             for client in clients:

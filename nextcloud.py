@@ -143,6 +143,13 @@ class WebDAV:
                 if identifier.isdecimal() and OC+'display-name' in values and all(
                     field in values and values[field].text == 'true' for field in (OC+'can-assign',OC+'user-visible'))}
 
+    def file_tags(self,identifier):
+        if not identifier.isdecimal():
+            raise ValueError('文件标识无效')
+        props = self.props('systemtags-relations/files/'+identifier+'/','<oc:display-name/>')
+        return {key:fields[OC+'display-name'].text for key,fields in props.items()
+                if key.isdecimal() and OC+'display-name' in fields}
+
     def reconcile(self, library, previous):
         folders = defaultdict(dict)
         for row in library.db.execute('SELECT path FROM files WHERE missing=0'):
