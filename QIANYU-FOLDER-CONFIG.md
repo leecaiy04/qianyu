@@ -109,3 +109,9 @@ format 必须是 qianyu-folder-1。tags 必须是非空数组。每个标签都�
 ## 逐文件配置（桌面版 1.9.7）
 
 归档 MCP 在目标目录生成 `.qianyu/plan.json`，采用 `qianyu-plan-1`，`folders` 必须为空，`files` 路径相对目标目录，仅精确匹配。按 F5 刷新父库或子库可读取，移除计划后对应关联消失。与 `tags.json` 分开存放，原有目录继承规则继续生效。详见 [归档 MCP 教程](ARCHIVE-MCP.md)。
+
+## MCP 目录分类方案
+
+首次整理时，MCP 根据目标目录自己的路径和文件名归纳分类。确认并写入后，`.qianyu/taxonomy.json` 与 `plan.json` 成对保存。前者采用 `qianyu-taxonomy-1`，包含已选分类 `approved`、排除项 `exclude`、文字匹配规则 `rules` 和对应计划的摘要 `planHash`。不保存正文、令牌或读取许可。分类方案只作用于当前整理范围，不向其他独立子库继承。
+
+目录的逐文件计划继续由签屿读取。要修改分类请在 MCP 中重新规划。手工编辑或只移动其中一个文件会使补标暂停。外部工具生成 `plan.json` 时请勿伪造 `taxonomy.json`。

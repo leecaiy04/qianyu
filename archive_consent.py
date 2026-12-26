@@ -56,7 +56,8 @@ def text_tags(root, path, expected, ask, selected, exclude):
         return result
     start = time.monotonic()
     label = json.dumps(str(root.name + '/' + path),ensure_ascii=False)
-    if not ask('仅本次读取 %s 的前 4096 字节以提取标签？不返回原文，10 秒无回复拒绝。' % label,10):
+    if (not ask('仅本次读取 %s 的前 4096 字节以提取标签？不返回原文，10 秒无回复拒绝。' % label,10)
+            or time.monotonic()-start>=10):
         return result
     flags = os.O_RDONLY | os.O_NOFOLLOW
     parent = os.open(root,flags | os.O_DIRECTORY)

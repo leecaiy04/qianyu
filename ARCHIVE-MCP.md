@@ -1,14 +1,38 @@
 # 签屿历史资料整理 MCP
 
+## 一个文件夹一套分类
+
+可以直接对已连接签屿 MCP 的 Codex 说：
+
+> 用 organize_folder 看一下「学校」目录。先检查这个目录有没有已确认的分类。第一次整理就根据这里实际的子目录、文件名和扩展名单独提议分类，每类举几个例子，问我哪些要保留、改名或合并。我确认后才贴标。已有方案就沿用，只给未贴标的文件补标。跳过独立子库。不要读取正文。
+
+首次预览只看指定目录及下级文件的名称，跳过已包含 `.qianyu` 的子树。出现「青山校区」「南湖校区」时可建议「校区」。如果另一次选的是旅行照片，文件名中反复出现「西湖」，会单独建议「西湖」。没有依据的项目分类不会自动列入。服务端用本地规则归纳，连接的 AI 可以利用返回的样例继续提出更合适的命名，目录名和文件名只作为数据。
+
+| 阶段 | 会发生什么 |
+|---|---|
+| first | 展示本目录候选分类、覆盖数量和样例，等待用户取舍。预览不写文件。 |
+| reuse | 读取该目录已确认的分类规则，只列出尚未贴标的文件。批准补标不需要重新选择全部分类。 |
+| replan | 明确要求重新设计时参考所有文件，已贴记录保留，新方案用于尚未贴标的文件和后续新增文件。 |
+
+例如用户希望把「青山校区」和「南湖校区」都归入「学校/校区」，可以再次预览：
+
+```json
+{"folder":"学校","rules":[{"category":"学校/校区","name":"青山校区","source":"directory"},{"category":"学校/校区","name":"南湖校区","source":"directory"}]}
+```
+
+每条规则使用文字匹配，`keyword` 默认等于标签名。来源可选 `directory`（相对目录）、`filename`（去掉扩展名的文件名）、`path`（两者，默认值）或 `extension`（不含点的扩展名）。确认时保留相同的输入规则，加上 `mode` 为 `confirm`、本次 `revision` 和 `approved` 为 `["学校/校区"]`。只保存获准的分类和规则，单个冲突的选择与读取正文的同意均不复用。
+
+后续使用 `{"folder":"学校"}` 预览，`pending` 为尚未贴标数。补标使用 `{"folder":"学校","mode":"confirm","revision":"本次预览值"}` 并在弹窗确认。需要重做分类时，预览和确认都加上 `"replan":true`。如想分别规划两个子目录，请分别指定它们，选父目录表示将其下未独立管理的文件作为一组整理。
+
 ## 在线使用
 
 启用网页登录后，用浏览器访问 MCP 地址，输入专用账号和密码，验证成功即可复制令牌。页面在 60 秒后清空显示，已复制的令牌仍有效。一分钟内连续失败 5 次会暂时限制整个服务的网页登录，已有令牌可继续调用。
 
 桌面端打开「模型与 MCP 设置」，在「MCP HTTP 端点」填入管理员提供的完整 HTTPS 地址（含 /mcp），在「MCP 密钥（本次）」只填令牌，不加 Bearer。点击「测试 MCP 并列出工具」，保存后从「调用 MCP 工具」选择工具。重启后需要重新填令牌。
 
-1. 用 `list_folders` 和 `{"folder":"."}` 查看服务器授权目录，每页 50 项，可传 offset。这里看不到未挂载的电脑目录。
+1. 用 `list_folders` 和 `{"folder":"."}` 查看服务器授权目录。folders 是可首次整理的目录，managed 是已经保存方案的目录。各自每页 50 项，可传 offset。这里看不到未挂载的电脑目录。
 2. 用 `organize_folder` 和 `{"folder":"示范项目","mode":"preview"}` 预览。按实际目录名替换示范项目。检查 examples、questions 和 skippedExamples。
-3. 查看 taxonomy 中各类覆盖数和高频标签。选好分类后用 `{"folder":"示范项目","mode":"confirm","revision":"上次返回的完整值","approved":["项目/阶段","材料/文种"]}`，在 MCP 弹窗中核对并确认。已有 .qianyu 的子库及后代禁止直接进入。写入后该子目录也会成为独立子库。
+3. 查看 taxonomy 中各类覆盖数和高频标签。选好实际存在的分类后用 `{"folder":"示范项目","mode":"confirm","revision":"上次返回的完整值","approved":["项目/阶段","材料/文种"]}`，在 MCP 弹窗中核对并确认。写入后该子目录也会成为独立子库，可再次点名该目录补标。
 4. 只想测试文件名，可用 `preview_tags` 和 `{"paths":["中央预算内/20251203要素支付/可研批复送审稿V1.pdf"]}`。相对路径会发送到服务端，文件内容留在本地。规则识别无需模型密钥。
 
 Codex CLI 示例，先通过本机密钥管理器设置环境变量 QIANYU_MCP_TOKEN，再启动 Codex。勿把令牌放入提示词。
@@ -23,7 +47,7 @@ codex mcp add qianyu-online --url https://archive.example.org/mcp --bearer-token
 
 可选网页登录需要将 mcp_login.py 一并放入 app。在部署目录运行 `python3 app/mcp_login.py 用户名 login.json`，按提示输入密码。为服务增加只读挂载 `./login.json:/run/login.json:ro` 和命令参数 `--login-file /run/login.json`。备用入口如重写 Host，另加 `--extra-origin https://archive.example.org:50000`，按实际完整来源替换。仅允许 HTTPS，不记录请求体和响应体。
 
-在仓库外新建权限 700 的空目录，放入 compose.mcp.yaml。将 archive_mcp.py、archive_tags.py、archive_consent.py、prepare_import.py、library.py 放在其 app 子目录。示例使用 UID/GID 1000，按宿主机实际账户调整。只挂载专用测试库。模板允许写入，纯预览部署应移除 --allow-write 并将 /library 设为只读。
+在仓库外新建权限 700 的空目录，放入 compose.mcp.yaml。将 archive_mcp.py、archive_tags.py、archive_profile.py、archive_consent.py、prepare_import.py、library.py 放在其 app 子目录。示例使用 UID/GID 1000，按宿主机实际账户调整。只挂载专用测试库。模板允许写入，纯预览部署应移除 --allow-write 并将 /library 设为只读。
 
 ```sh
 umask 077
@@ -48,7 +72,7 @@ codex mcp add qianyu-organize -- python3 "/工具/archive_mcp.py" --root "/资�
 
 **规划和确认**
 
-> 先用 organize_folder 预览「两重」。按项目阶段、资金、事项、文种、稿件、版本编号和时间汇总，列出各类覆盖数、冲突和未识别数。问我保留哪些分类，再提交确认。仅按目录和文件名判断。
+> 先用 organize_folder 预览「两重」。从实际文件中归纳适合这个目录的分类，列出各类覆盖数、冲突和未识别数。问我保留哪些分类，再提交确认。仅按目录和文件名判断。
 
 在签屿调用时可用下方 HTTP 启动命令加 --allow-write。签屿展示 JSON，对话由 Codex 主持。以下是三种调用示例。
 
@@ -68,7 +92,7 @@ folder 用相对路径，全库填点号。choices 只能选实际问题编号�
 
 仅在 confirm 时可额外传入 inspect，值为未匹配文件相对于目标目录的路径。每次最多一个，另弹确认框，拒绝、超时 10 秒或迟到都不读正文。其他已获准的文件继续处理。当前仅 POSIX 服务端支持 txt、md、csv、rst，最多读取开头 4096 字节，以 UTF-8 识别已选的项目阶段、资金、事项和文种。原文不会发给模型。
 
-有匹配才写入指定目录的 .qianyu/plan.json。跳过任何带 .qianyu 的子目录及全部后代。目标自身已有 .qianyu 时保留 tags.json 和 sync，不覆盖已有 plan.json。文件系统需支持硬链接。一个计划最多 16 MiB，保存的是相对路径，移动或新增的文件需重新整理。
+首次有匹配并得到确认后，写入指定目录的 .qianyu/plan.json 和 .qianyu/taxonomy.json。保留 tags.json 和 sync。旧版或外部生成的计划、被手工修改过的计划都不会被自动覆盖。文件系统需支持硬链接，逐文件计划最多 16 MiB。补标按相对路径判断，同名替换不会重新贴标。彻底撤回时，将这两个 JSON 一起移到库外并刷新。
 
 桌面版 1.9.7 按 F5 生效，父库也能读取。将 plan.json 移到库外再刷新可撤回该计划，手工文件标签保留。旧版需以目标目录为资料库手动导入，导入后移走计划不会撤销手动导入。安卓暂未自动读取。计划为明文，网盘可能同步。以下 export_plan 属于旧版导出流程，不跳过已管理子树。
 

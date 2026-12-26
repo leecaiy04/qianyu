@@ -12,6 +12,7 @@ from archive_consent import Prompts
 from pathlib import Path
 
 from archive_tags import analyze, export, organize
+from archive_profile import PROFILE
 from library import directory_id, scan_scopes
 
 LIMIT = 1024 * 1024
@@ -26,11 +27,17 @@ TOOLS = [
          inputSchema=dict(type='object', properties=dict(folder=dict(type='string')),
                           required=['folder'], additionalProperties=False)),
     dict(name='organize_folder',
-         description='必须先 preview，展示 taxonomy 分类和冲突并询问用户。调整 exclude、choices 后重新预览。用户确认后用 confirm 带相同参数、revision 和 approved 分类写入。只看路径和文件名，inspect 需另外逐文件征得同意。跳过独立子库。',
+         description='先 preview。首次按本目录的文件名和相对目录单独规划。展示 taxonomy 及依据，结合 examples 与用户商定专属分类，调整 rules 后重新预览。confirm 需相同参数、revision 和 approved。reuse 时只对未贴标文件补标，省略 approved。每次写入需交互确认。inspect 每次另问，10 秒无答复拒绝。跳过独立子库。',
          inputSchema=dict(type='object', required=['folder'], additionalProperties=False, properties=dict(
              folder=dict(type='string',description='库内相对目录，全库填 .'),
              mode=dict(type='string',enum=['preview','confirm'],default='preview'),
              approved=dict(type='array',items=dict(type='string'),description='用户选定的分类全名'),
+             replan=dict(type='boolean',default=False,description='重新设计该目录的分类，只影响待贴标和后续文件'),
+             rules=dict(type='array',maxItems=64,description='本目录专属分类，按路径文字匹配，例如将青山小学归入学校',
+                        items=dict(type='object',required=['category','name'],additionalProperties=False,
+                                   properties=dict(category=dict(type='string'),name=dict(type='string'),
+                                        keyword=dict(type='string',description='默认与标签名相同'),
+                                        source=dict(type='string',enum=['path','directory','filename','extension'])))),
              inspect=dict(type='string',description='可选，仅申请读取本次未匹配的一个相对路径，10 秒超时拒绝'),
              revision=dict(type='string',description='预览返回的 revision'),
              exclude=dict(type='array',items=dict(type='string'),description='排除标签名或完整分组名'),
@@ -50,10 +57,18 @@ def browse(root, folder, offset=0):
         directory_id(current)
         if os.path.lexists(current / '.qianyu'):
             raise ValueError('已跳过独立子库')
-    folders = sorted(p.relative_to(root).as_posix() for p in current.iterdir()
-                     if not p.name.startswith(('.', '~$')) and p.name != '$$TGL.DATA'
-                     and not p.is_symlink() and p.is_dir() and not os.path.lexists(p / '.qianyu'))
-    return dict(folders=folders[offset:offset+50], total=len(folders))
+    folders, managed = [], []
+    for p in current.iterdir():
+        if p.name.startswith(('.', '~$')) or p.name=='$$TGL.DATA' or p.is_symlink() or not p.is_dir():
+            continue
+        rel = p.relative_to(root).as_posix()
+        metadata = p/'.qianyu'
+        if not os.path.lexists(metadata):
+            folders.append(rel)
+        elif not metadata.is_symlink() and (metadata/PROFILE).is_file():
+            managed.append(rel)
+    return dict(folders=sorted(folders)[offset:offset+50],total=len(folders),
+                managed=sorted(managed)[offset:offset+50],managedTotal=len(managed))
 
 
 def invoke(params, root, output, allow_write=False, online=False, ask=None):
@@ -62,7 +77,7 @@ def invoke(params, root, output, allow_write=False, online=False, ask=None):
         if root and name == 'list_folders' and 'folder' in args and set(args) <= {'folder','offset'}:
             return browse(root, **args)
         if (name == 'organize_folder' and 'folder' in args and
-                set(args) <= {'folder','mode','revision','exclude','choices','offset','approved','inspect'}):
+                set(args) <= {'folder','mode','revision','exclude','choices','offset','approved','inspect','rules','replan'}):
             if not allow_write and args.get('mode','preview') != 'preview':
                 raise ValueError('当前仅预览，启动时加 --allow-write 才能写入资料库')
             if args.get('mode','preview') not in ('preview','confirm'):

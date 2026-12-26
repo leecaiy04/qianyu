@@ -9,7 +9,7 @@ from threading import Thread
 import unittest
 
 from ai_client import McpClient
-from archive_mcp import server, invoke
+from archive_mcp import server, invoke, browse
 from archive_tags import classify, export, organize
 from library import Library
 from unittest.mock import patch
@@ -17,6 +17,112 @@ from prepare_import import validate_plan
 
 
 class Archive(unittest.TestCase):
+    def test_folder_specific_first_use_and_reuse(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            def run(folder, **options):
+                return invoke(dict(name='organize_folder',arguments=dict(folder=folder,**options)),
+                              root,None,True,True,lambda msg,t:True)
+            for rel in ['学校/青山校区/语文_月考.xlsx','学校/青山校区/数学_月考.xlsx',
+                        '学校/南湖校区/语文_月考.xlsx','旅行/西湖_001.jpg','旅行/西湖_002.jpg']:
+                (root/rel).parent.mkdir(exist_ok=True,parents=True)
+                (root/rel).touch()
+            school,trip = run('学校'),run('旅行')
+            self.assertEqual(school['planning'],'first')
+            self.assertFalse((root/'学校/.qianyu').exists())
+            self.assertIn('青山校区',dict(school['topTags']))
+            self.assertIn('校区',[t['category'] for t in school['taxonomy']])
+            self.assertNotIn('青山校区',dict(trip['topTags']))
+            self.assertEqual(trip['topTags'],[('西湖',2)])
+            self.assertNotIn('项目/资金',[t['category'] for t in school['taxonomy']])
+            rules = [dict(name=n,category='学校/校区',source='directory') for n in ('青山校区','南湖校区')]
+            revised = run('学校',rules=rules)
+            with self.assertRaisesRegex(ValueError,'重新预览'):
+                run('学校',rules=rules,mode='confirm',revision=school['revision'],approved=['学校/校区'])
+            run('学校',rules=rules,mode='confirm',revision=revised['revision'],approved=['学校/校区'])
+            self.assertEqual(browse(root,'.')['managed'],['学校'])
+            self.assertEqual(run('.')['skippedExamples'],['学校'])
+            self.assertEqual(run('旅行')['planning'],'first')
+            self.assertEqual(run('学校')['pending'],0)
+            again = run('学校',replan=True)
+            self.assertEqual(again['planning'],'replan')
+            self.assertTrue(again['taxonomy'])
+            self.assertEqual(again['matched'],0)
+            self.assertEqual(again['sampleScope'],'all')
+            (root/'学校/南湖校区/毕业典礼.txt').touch()
+            preview = run('学校')
+            self.assertEqual(preview['planning'],'reuse')
+            self.assertEqual(preview['alreadyTagged'],3)
+            self.assertEqual(preview['pending'],1)
+            self.assertEqual(preview['examples'],[dict(path='南湖校区/毕业典礼.txt',tags=['南湖校区'])])
+            result = run('学校',mode='confirm',revision=preview['revision'])
+            self.assertEqual(result['matched'],1)
+            data = json.loads((root/result['plan']).read_text())
+            self.assertEqual(len(validate_plan(data)[1]),4)
+            self.assertTrue(all(t['category']=='学校/校区' for t in data['tags']))
+            self.assertEqual(run('学校')['pending'],0)
+
+    def test_manual_or_modified_plan_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'请示.pdf').touch()
+            preview = organize(root,'.',workflow=True)
+            organize(root,'.','confirm',revision=preview['revision'],approved=['材料/文种'],
+                     workflow=True,ask=lambda msg,t:True)
+            saved = root/'.qianyu/plan.json'
+            saved.write_text('manual')
+            with self.assertRaisesRegex(ValueError,'编辑'):
+                organize(root,'.',workflow=True)
+            (root/'.qianyu/taxonomy.json').unlink()
+            with self.assertRaisesRegex(ValueError,'保留'):
+                organize(root,'.',workflow=True)
+            self.assertEqual(saved.read_text(),'manual')
+
+    def test_profile_failure_rolls_back(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root/'测试'
+            target.mkdir()
+            (target/'合同.pdf').touch()
+            def first_or_more(mode='preview',**opts):
+                return organize(root,'测试',mode,workflow=True,protect_children=True,
+                                ask=lambda msg,t:True,**opts)
+            rev = first_or_more()['revision']
+            def fail_second(operation):
+                def write(src,dst):
+                    if dst.name=='taxonomy.json':
+                        raise OSError('模拟保存失败')
+                    return operation(src,dst)
+                return write
+            with patch('archive_profile.os.link',fail_second(os.link)):
+                with self.assertRaises(OSError):
+                    first_or_more('confirm',revision=rev,approved=['材料/文种'])
+            self.assertFalse((target/'.qianyu').exists())
+            first_or_more('confirm',revision=rev,approved=['材料/文种'])
+            (target/'通知.pdf').touch()
+            second = first_or_more()
+            with patch('archive_profile.os.replace',fail_second(os.replace)):
+                with self.assertRaises(OSError):
+                    first_or_more('confirm',revision=second['revision'])
+            self.assertEqual(first_or_more(),second)
+
+    def test_replan_only_untagged(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'合同.pdf').touch()
+            def run(**options):
+                return organize(root,'.',workflow=True,ask=lambda msg,t:True,**options)
+            run(mode='confirm',revision=run()['revision'],approved=['材料/文种'])
+            (root/'青山小学.txt').touch()
+            self.assertEqual(run()['unmatched'],1)
+            options = dict(replan=True,rules=[dict(name='青山小学',category='学校')])
+            preview = run(**options)
+            self.assertEqual(preview['matched'],1)
+            run(**options,mode='confirm',revision=preview['revision'],approved=['学校'])
+            self.assertEqual(run()['approved'],['学校'])
+            plan = json.loads((root/'.qianyu/plan.json').read_text())
+            self.assertEqual(validate_plan(plan)[1],{'合同.pdf':{'合同'},'青山小学.txt':{'青山小学'}})
+
     def test_login(self):
         from mcp_login import Login, enroll
         with tempfile.TemporaryDirectory() as tmp:
