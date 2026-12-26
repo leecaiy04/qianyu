@@ -758,7 +758,9 @@ def date_span(value):
     if not match:
         return
     year,month,day = (int(part) if part else None for part in match.groups())
-    # 0 month is the canonical label for a year without a specified month.
+    # Zero fields mean that the next time component was not specified.
+    if day == 0:
+        day = None
     if month == 0:
         if day is not None:
             return
@@ -782,6 +784,8 @@ TIME_TOKEN = re.compile(
 
 def format_time_label(year, month=None, day=None):
     """Format a time tag as ISO-like year, month, and day fields."""
+    if day == 0:
+        day = None
     if month in (None, 0):
         return '%04d-00' % year
     if day is None:

@@ -22,8 +22,9 @@ data class TagPeriod(val start: LocalDate, val end: LocalDate, val range: Boolea
             val year = parts[1].toInt()
             if (year == 0) return null
             val parsedMonth = parts[2].toIntOrNull()
-            val day = parts[3].toIntOrNull()
-            val month = if (parsedMonth == 0 && day == null) null else parsedMonth
+            val parsedDay = parts[3].toIntOrNull()
+            val day = if (parsedDay == 0) null else parsedDay
+            val month = if (parsedMonth == 0) null else parsedMonth
             if (parsedMonth == 0 && day != null) return null
             return try {
                 val first = LocalDate.of(year, month ?: 1, day ?: 1)
