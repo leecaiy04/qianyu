@@ -131,6 +131,12 @@ def load(metadata):
         if os.path.lexists(metadata/'plan.json'):
             raise ValueError('已有独立 plan.json，缺少对应的分类方案，保留原计划')
         return None, None, None
+    return decode(raw,read_config(metadata/'plan.json',16*1024*1024))
+
+
+def decode(raw, data):
+    if len(raw)>256*1024:
+        raise ValueError('目录方案过大')
     profile = json.loads(raw)
     if (not isinstance(profile,dict) or profile.get('format')!=FORMAT or
             set(profile)!={'format','approved','exclude','rules','planHash'}):
@@ -140,7 +146,6 @@ def load(metadata):
                 not all(isinstance(v,str) and v and v.isprintable() for v in profile[key])):
             raise ValueError('目录分类或排除项格式错误')
     profile['rules'] = checked_rules(profile['rules'],112)
-    data = read_config(metadata/'plan.json',16*1024*1024)
     if data is None or hashlib.sha256(data).hexdigest()!=profile['planHash']:
         raise ValueError('原贴标计划已移动或被编辑，已停止补标并保留现场')
     plan = json.loads(data)
@@ -150,12 +155,17 @@ def load(metadata):
     return profile, plan, raw
 
 
-def save(metadata, payload, settings, previous, check):
-    """Stage both files. Never replace unowned plans or silently lose a concurrent edit."""
+def encode(payload,settings):
     data = json.dumps(dict(settings,format=FORMAT,planHash=hashlib.sha256(payload).hexdigest()),
                       ensure_ascii=False,indent=2).encode()
     if len(data)>256*1024:
         raise ValueError('分类方案超过 256 KiB')
+    return data
+
+
+def save(metadata, payload, settings, previous, check):
+    """Stage both files. Never replace unowned plans or silently lose a concurrent edit."""
+    data = encode(payload,settings)
     plan, config = metadata/'plan.json', metadata/PROFILE
     staged = []
     def stage(content):

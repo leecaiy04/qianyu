@@ -137,8 +137,8 @@ def export(root, output, folder='.'):
 
 def organize(root, folder, mode='preview', revision=None, exclude=None, choices=None, offset=0,
              *, protect_children=False, approved=None, inspect=None, ask=None, workflow=False,
-             rules=None, replan=False):
-    if root is None or not isinstance(folder, str) or not folder or any(c in folder for c in '\\:\0'):
+             rules=None, replan=False, remote=None):
+    if (root is None and remote is None) or not isinstance(folder, str) or not folder or any(c in folder for c in '\\:\0'):
         raise ValueError('请指定库内目录，使用 / 分隔')
     if mode not in ('preview','confirm','auto') or type(offset) is not int or offset < 0:
         raise ValueError('无效模式或分页位置')
@@ -156,6 +156,12 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
     if mode == 'auto' and choices:
         raise ValueError('自动模式跳过冲突，指定选项请使用 confirm')
     scan_scopes([folder])
+    if remote:
+        if inspect is not None or not workflow:
+            raise ValueError('Nextcloud 整理只依据文件名和目录，不提供读取正文')
+        return remote.organize(folder,mode=mode,revision=revision,exclude=exclude,choices=choices,
+                               offset=offset,approved=approved,ask=ask,workflow=True,inspect=None,
+                               rules=rules,replan=replan,override_exclude=override_exclude)
     root = root.resolve(strict=True)
     target = root / folder
     if root != target and root not in target.parents:
@@ -184,12 +190,6 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         saved,prior,previous = profile.load(metadata)
     elif os.path.lexists(destination):
         raise ValueError('该目录已有 plan.json，已保留原计划')
-    reuse = saved is not None and not replan
-    if reuse:
-        if (rules is not None or (override_exclude and exclude!=saved['exclude']) or
-                (approved is not None and approved!=saved['approved'])):
-            raise ValueError('该目录已有确认方案，调整分类请用 replan=true 重新预览')
-        exclude,approved = saved['exclude'],saved['approved']
     skipped = []
 
     def skip(path):
@@ -199,6 +199,29 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         return False
 
     entries = scan(target, skip_directory=skip)
+    def verify():
+        old_skipped = sorted(skipped)
+        skipped.clear()
+        if identity()!=ids or scan(target,skip_directory=skip)!=entries or sorted(skipped)!=old_skipped:
+            raise ValueError('确认期间目录已变化，请重新预览')
+    summary, payload, settings = review(target,folder,ids,entries,skipped,saved,prior,previous,
+        mode=mode,revision=revision,exclude=exclude,choices=choices,offset=offset,approved=approved,
+        ask=ask,workflow=workflow,inspect=inspect,rules=rules,replan=replan,
+        override_exclude=override_exclude,verify=verify)
+    if payload is None:
+        return summary
+    return write_plan(metadata,destination,original_id,identity,ids,workflow,summary,payload,settings,previous)
+
+
+def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revision,exclude,
+           choices,offset,approved,ask,workflow,inspect,rules,replan,override_exclude,verify):
+    settings = None
+    reuse = saved is not None and not replan
+    if reuse:
+        if (rules is not None or (override_exclude and exclude!=saved['exclude']) or
+                (approved is not None and approved!=saved['approved'])):
+            raise ValueError('该目录已有确认方案，调整分类请用 replan=true 重新预览')
+        exclude,approved = saved['exclude'],saved['approved']
     tagged = {r['path'] for r in prior['files']} if prior else set()
     paths = sorted(entries)
     pending = [path for path in paths if path not in tagged]
@@ -284,12 +307,12 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         if workflow:
             summary['nextStep'] = ('沿用本目录分类，仅确认补标。没有待贴标文件时结束。' if reuse else
                 '根据本目录实际文件向用户说明分类和依据，询问调整意见。可用 rules 定制，重新预览后带 revision 和 approved 确认。')
-        return summary
+        return summary,None,None
     if mode == 'confirm' and revision != token:
         raise ValueError('预览缺失或目录已变化，请重新预览')
     if workflow:
         if reuse and not pending:
-            return summary
+            return summary,None,None
         if (not isinstance(approved,list) or not approved or
                 any(not isinstance(k,str) or k not in groups or k in exclude or
                     (not coverage[k] and not (inspect or reuse)) for k in approved)):
@@ -306,7 +329,7 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         lines = ['%s（%d 份） %s' % (k,coverage[k],'、'.join(n for n,_ in groups[k].most_common(5)))
                  for k in sorted(selected)]
         if reuse and not rows and not inspect:
-            return summary
+            return summary,None,None
         action = '沿用本目录方案补标' if reuse else '保存本目录分类方案并贴标'
         if not ask or not ask('确认%s？目录 %s\n%s\n本次匹配 %d 份，保留原记录。正文另行询问。' %
                               (action,folder,'\n'.join(lines),len(rows)), 120):
@@ -323,13 +346,10 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
         summary.pop('examples')
         summary.pop('topTags')
         summary['taxonomy'] = [t for t in taxonomy if t['category'] in selected]
-        old_skipped = sorted(skipped)
-        skipped.clear()
-        if (rows or replan) and (identity()!=ids or scan(target,skip_directory=skip)!=entries
-                                 or sorted(skipped)!=old_skipped):
-            raise ValueError('确认期间目录已变化，请重新预览')
+        if rows or replan:
+            verify()
     if not rows and not (replan and prior):
-        return summary
+        return summary,None,None
     if prior:
         for tag in prior['tags']:
             if tag['name'] in definitions and tag!=definitions[tag['name']]:
@@ -341,6 +361,10 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
     payload = json.dumps(plan,ensure_ascii=False,separators=(',',':')).encode()
     if len(payload)>16*1024*1024:
         raise ValueError('计划超过 16 MiB，请按子目录整理')
+    return summary,payload,settings
+
+
+def write_plan(metadata,destination,original_id,identity,ids,workflow,summary,payload,settings,previous):
     if identity()!=ids:
         raise ValueError('目标目录已变化')
     if original_id is None:

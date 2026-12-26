@@ -1,6 +1,7 @@
 from base64 import b64encode
 from collections import defaultdict
 from http.client import HTTPSConnection
+import socket
 from pathlib import PurePosixPath
 from urllib.parse import quote, unquote, urlsplit
 from xml.etree import ElementTree
@@ -11,6 +12,17 @@ from cloud import FILENAME, MAX_BYTES, encode, valid_path
 DAV = '{DAV:}'
 OC = '{http://owncloud.org/ns}'
 NC = '{http://nextcloud.org/ns}'
+
+
+class DavError(OSError):
+    """HTTP failure with a public message, without credentials or request paths."""
+
+
+class LanHTTPSConnection(HTTPSConnection):
+    """Route through an internal gateway while validating TLS for the configured hostname."""
+    def __init__(self, host, port, gateway, timeout=10):
+        super().__init__(host,port,timeout=timeout)
+        self._create_connection = lambda address,*args,**kw: socket.create_connection(gateway,*args,**kw)
 
 
 def address(config):
@@ -34,6 +46,8 @@ class WebDAV:
         self.folder = self.files + config['remote'] + '/'
         self.documents = self.files + config['documents']
         self.connection = None
+        self.gateway = None
+        self.etag = None
 
     def close(self):
         if self.connection:
@@ -46,7 +60,8 @@ class WebDAV:
         headers['Authorization'] = self.auth
         for attempt in range(2):
             if not self.connection:
-                self.connection = HTTPSConnection(self.url.hostname,self.url.port,timeout=10)
+                self.connection = (LanHTTPSConnection(self.url.hostname,self.url.port,self.gateway)
+                                   if self.gateway else HTTPSConnection(self.url.hostname,self.url.port,timeout=10))
             try:
                 self.connection.request(method,self.prefix + quote(path),data,headers)
                 response = self.connection.getresponse()
@@ -55,16 +70,19 @@ class WebDAV:
                 self.close()
                 if attempt or method not in ('GET','PROPFIND') or self.stop():
                     raise
+        self.etag = response.getheader('ETag')
         content = response.read(MAX_BYTES+1)
         if response.status not in accepted:
             message = {401:'应用密码或用户 ID 不正确',403:'没有访问权限',404:'未找到远程目录或文件',
-                       409:'远程目录不存在或标签冲突',429:'请求过于频繁'}.get(response.status,'请检查服务器和路径')
-            raise OSError('Nextcloud %s %d：%s' % (method,response.status,message))
+                       409:'远程目录不存在或标签冲突',412:'云端版本已变化，请重新预览',
+                       423:'文件被锁定，请稍后重新预览',429:'请求过于频繁',
+                       507:'网盘可用空间不足'}.get(response.status,'请检查服务器和路径')
+            raise DavError('Nextcloud %s %d：%s' % (method,response.status,message))
         if len(content)>MAX_BYTES:
             raise ValueError('服务器响应超过 16 MiB。')
         return response.status,content
 
-    def props(self, path, properties, missing=False):
+    def props(self, path, properties, missing=False, *, strict=False):
         xml = ('<d:propfind xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns" xmlns:nc="http://nextcloud.org/ns">'
                '<d:prop>' + properties + '</d:prop></d:propfind>').encode()
         status,content = self.request('PROPFIND',path,(207,404) if missing else (207,),xml,
@@ -77,14 +95,24 @@ class WebDAV:
         if tree.tag != DAV+'multistatus':
             raise ValueError('服务器未返回 WebDAV 数据。')
         rows = {}
+        expected = unquote(self.prefix) + path.rstrip('/')
+        found = False
         for item in tree.findall(DAV+'response'):
             href = unquote(urlsplit(item.findtext(DAV+'href','')).path).rstrip('/')
+            if strict:
+                if href==expected:
+                    found = True
+                    continue
+                if href.rpartition('/')[0]!=expected or href.rpartition('/')[2] in ('','.','..'):
+                    raise ValueError('目录响应中包含非直接下级路径')
             if not href.endswith('/'+path.rstrip('/')) and href.rsplit('/',1)[0].endswith('/'+path.rstrip('/')):
                 values = {}
                 for propstat in item.findall(DAV+'propstat'):
                     if ' 200 ' in propstat.findtext(DAV+'status',''):
                         values.update({node.tag:node for node in propstat.find(DAV+'prop')})
                 rows[href.rsplit('/',1)[-1]] = values
+        if strict and not found:
+            raise ValueError('目录响应没有返回目标路径')
         return rows
 
     def names(self):

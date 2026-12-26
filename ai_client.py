@@ -14,10 +14,12 @@ def endpoint(address):
     return url
 
 
-def post(address, token, payload, headers=None, prompt=None):
+def post(address, token, payload, headers=None, prompt=None, progress=None):
     url = endpoint(address)
     transport = HTTPSConnection if url.scheme == 'https' else HTTPConnection
-    connection = transport(url.hostname, url.port, timeout=45)
+    remote = (isinstance(payload,dict) and payload.get('method')=='tools/call' and
+              str(payload.get('params',{}).get('name','')).startswith('nextcloud_'))
+    connection = transport(url.hostname, url.port, timeout=1800 if remote else 45)
     fields = {'Content-Type':'application/json', 'Accept':'application/json'}
     fields.update(headers or {})
     if token:
@@ -46,6 +48,12 @@ def post(address, token, payload, headers=None, prompt=None):
                 elif not line.strip() and parts:
                     event = json.loads(b'\n'.join(parts))
                     parts.clear()
+                    if (progress and isinstance(event,dict) and event.get('method')=='notifications/progress'
+                            and isinstance(event.get('params'),dict)):
+                        update = event['params']
+                        if update.get('progressToken')==payload.get('params',{}).get('_meta',{}).get('progressToken'):
+                            progress(str(update.get('message',''))[:160])
+                        continue
                     if (prompt and isinstance(event,dict) and event.get('method')=='elicitation/create'
                             and 'id' in event):
                         params = event.get('params',{})
@@ -111,8 +119,9 @@ def new_api(address, model, token, instruction, text, tags_only=False, batch_cou
 
 
 class McpClient:
-    def __init__(self, address, token, prompt=None):
+    def __init__(self, address, token, prompt=None, progress=None):
         self.prompt = prompt
+        self.progress = progress
         self.address = address
         self.token = token
         self.headers = {'Accept':'application/json, text/event-stream'}
@@ -124,7 +133,7 @@ class McpClient:
         if not notify:
             self.number += 1
             payload['id'] = self.number
-        reply,session = post(self.address,self.token,payload,self.headers,self.prompt)
+        reply,session = post(self.address,self.token,payload,self.headers,self.prompt,self.progress)
         if notify:
             return
         if (not isinstance(reply,dict) or reply.get('id')!=self.number or
@@ -158,8 +167,15 @@ class McpClient:
     def call(self, name, arguments):
         if name not in self.tools or not isinstance(arguments,dict):
             raise ValueError('请选择服务提供的工具，并填写 JSON 对象')
-        result = self.request('tools/call',dict(name=name,arguments=arguments))
+        params = dict(name=name,arguments=arguments)
+        if name.startswith('nextcloud_'):
+            params['_meta'] = dict(progressToken=self.number+1)
+        result = self.request('tools/call',params)
         if result.get('isError'):
+            if name.startswith('nextcloud_'):
+                for item in result.get('content',[]):
+                    if isinstance(item,dict) and item.get('type')=='text':
+                        raise ValueError('Nextcloud 工具执行失败，'+str(item.get('text',''))[:240])
             raise ValueError('MCP 工具执行失败，请检查参数')
         if 'structuredContent' in result:
             return json.dumps(result['structuredContent'],ensure_ascii=False,indent=2)

@@ -2,12 +2,14 @@
 import argparse
 import json
 import hmac
+import ipaddress
 import os
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 from queue import Queue
 import secrets
+from copy import deepcopy
 from archive_consent import Prompts
 from pathlib import Path
 
@@ -71,9 +73,48 @@ def browse(root, folder, offset=0):
                 managed=sorted(managed)[offset:offset+50],managedTotal=len(managed))
 
 
-def invoke(params, root, output, allow_write=False, online=False, ask=None):
+def cloud_tools(allow_write,native=False):
+    browse_tool,organize_tool = deepcopy(TOOLS[0]),deepcopy(TOOLS[-1])
+    browse_tool.update(name='nextcloud_folders',description='按页查看 Nextcloud 授权目录，使用相对路径，根目录填 .')
+    organize_tool.update(name='nextcloud_organize',description=
+        '内网 Nextcloud。仅按目录和文件名独立规划，跳过独立子库。先 preview，再与用户商定规则并重新预览。'
+        'confirm 需同一 revision 和 approved，reuse 时沿用已选分类。仅写入 .qianyu，不读取原件。')
+    props = organize_tool['inputSchema']['properties']
+    del props['inspect']
+    if not allow_write:
+        props['mode']['enum'] = ['preview']
+        organize_tool['description'] = '只读预览 Nextcloud 指定目录，跳过独立子库。'
+    tools = [browse_tool,organize_tool]
+    if native:
+        tools.append(dict(name='nextcloud_publish_tags',
+            description='先预览签屿计划与 Nextcloud 原生标签间的差异。仅添加，不删除。原生标签名可能对其他用户可见，必须用户确认后才发布。',
+            inputSchema=dict(type='object',required=['folder'],additionalProperties=False,properties=dict(
+                folder=dict(type='string'),mode=dict(type='string',enum=['preview','confirm'] if allow_write else ['preview']),
+                subfolder=dict(type='string',description='可选，分批处理指定子树，点号只处理本层文件，省略时覆盖全计划'),
+                page=dict(type='integer',minimum=1,description='可选，按计划路径顺序每页 150 份，从 1 开始。预览和确认用相同页码'),
+                revision=dict(type='string'),categories=dict(type='array',items=dict(type='string'))))))
+    return tools
+
+
+def invoke(params, root, output, allow_write=False, online=False, ask=None, cloud=None, progress=None):
     name, args = params.get('name'), params.get('arguments')
     if isinstance(args, dict):
+        if cloud and name in ('nextcloud_folders','nextcloud_organize','nextcloud_publish_tags'):
+            from archive_nextcloud import NextcloudArchive
+            remote = NextcloudArchive(cloud,progress)
+            try:
+                if args.get('mode','preview')!='preview' and not (allow_write and cloud.get('write') is True):
+                    raise ValueError('当前 Nextcloud 仅允许预览')
+                if (name=='nextcloud_publish_tags' and 'folder' in args and
+                        set(args)<={'mode','revision','folder','categories','subfolder','page'}):
+                    return remote.publish(ask=ask,**args)
+                if name=='nextcloud_folders' and 'folder' in args and set(args)<={'folder','offset'}:
+                    return remote.browse(**args)
+                if (name=='nextcloud_organize' and 'folder' in args and
+                        set(args)<=set(TOOLS[-1]['inputSchema']['properties'])-{'inspect'}):
+                    return organize(None,workflow=True,remote=remote,ask=ask,**args)
+            finally:
+                remote.close()
         if root and name == 'list_folders' and 'folder' in args and set(args) <= {'folder','offset'}:
             return browse(root, **args)
         if (name == 'organize_folder' and 'folder' in args and
@@ -92,7 +133,7 @@ def invoke(params, root, output, allow_write=False, online=False, ask=None):
     raise ValueError('请按工具说明填写参数')
 
 
-def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None):
+def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None, cloud=None, progress=None):
     def error(code, message):
         return dict(jsonrpc='2.0', id=key, error=dict(code=code, message=message))
 
@@ -121,15 +162,17 @@ def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None)
         available = [t for t in TOOLS if t['name']=='preview_tags' or
                      (root and (t['name']!='export_plan' or (output and not online)))]
         if root and not allow_write:
-            from copy import deepcopy
             available = deepcopy(available)
             available[-1]['description'] = '只读预览，跳过含 .qianyu 的子树。写入需以 --allow-write 启动。'
             available[-1]['inputSchema']['properties']['mode']['enum'] = ['preview']
+        if cloud:
+            available.extend(cloud_tools(allow_write and cloud.get('write') is True,cloud.get('native') is True))
         result = dict(tools=available)
     elif method == 'tools/call':
         try:
-            summary = invoke(params, root, output, allow_write, online, ask)
-            if online and 'plan' in summary:
+            use_cloud = cloud and str(params.get('name')).startswith('nextcloud_')
+            summary = invoke(params, root, output, allow_write, online, ask,cloud,progress)
+            if online and not use_cloud and 'plan' in summary:
                 summary['plan'] = Path(summary['plan']).relative_to(root.resolve()).as_posix()
             message = json.dumps(summary, ensure_ascii=False)
             if len(message.encode()) > LIMIT:
@@ -137,14 +180,34 @@ def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None)
             result = dict(content=[dict(type='text', text=message)])
         except (ValueError, OSError, OverflowError, RecursionError) as exc:
             msg = '目录不可访问，请检查路径和权限' if online and isinstance(exc,OSError) else str(exc)
+            if use_cloud and isinstance(exc,OSError):
+                from nextcloud import DavError
+                msg = str(exc) if isinstance(exc,DavError) else '网盘连接中断，请重新预览并核对剩余项目'
             result = dict(isError=True, content=[dict(type='text', text=msg)])
     else:
         return error(-32601, '未知方法')
     return dict(jsonrpc='2.0', id=key, result=result)
 
 
+def local_cloud(cloud, headers, peer):
+    """Only trust the configured private gateway, never a client-supplied IP."""
+    if not cloud or not cloud.get('lan'):
+        return None
+    try:
+        proxy = ipaddress.ip_address(peer)
+        forwarded = headers.get_all('X-Forwarded-For',[])
+        if len(forwarded)!=1 or proxy!=ipaddress.ip_address(cloud['proxy']):
+            return None
+        address = ipaddress.ip_address(forwarded[0].split(',')[-1].strip())
+        if address in ipaddress.ip_network(cloud['lan']) and str(address) not in cloud.get('deny',[]):
+            return cloud
+    except (KeyError,ValueError):
+        pass
+    return None
+
+
 def server(port, root=None, output=None, allow_write=False, *, host=None, token=None,
-           login=None, extra_origins=()):
+           login=None, extra_origins=(),cloud=None):
     online = host is not None
     if online and (not host or not token or len(token) < 32 or not token.isascii() or not root):
         raise ValueError('在线模式需要主机名、授权目录和至少 32 字符的随机令牌')
@@ -242,7 +305,19 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
             if not busy.acquire(False):
                 return self.send_error(503)
             try:
-                reply = rpc(data, root, output, allow_write, online, ask)
+                params = obj.get('params')
+                meta = params.get('_meta') if isinstance(params,dict) else None
+                key = meta.get('progressToken') if isinstance(meta,dict) else None
+                progress = None
+                if key is not None and 'text/event-stream' in self.headers.get('Accept',''):
+                    count = 0
+                    def progress(message):
+                        nonlocal count
+                        count += 1
+                        send(dict(jsonrpc='2.0',method='notifications/progress',
+                                  params=dict(progressToken=key,progress=count,message=message)))
+                scope = local_cloud(cloud,self.headers,self.client_address[0]) if online else cloud
+                reply = rpc(data, root, output, allow_write, online, ask,scope,progress)
             finally:
                 busy.release()
             if streaming:
@@ -324,7 +399,7 @@ def stdio(args):
                 ask = lambda message,seconds: prompts.ask(send,message,seconds)
         except (ValueError, RecursionError):
             pass
-        reply = rpc(line,args.root,args.output,args.allow_write,ask=ask)
+        reply = rpc(line,args.root,args.output,args.allow_write,ask=ask,cloud=args.cloud)
         if reply:
             send(reply)
 
@@ -337,11 +412,17 @@ def main():
     parser.add_argument('--proxy-host', help='反向代理传入的 Host（含端口），仅在隔离网络使用')
     parser.add_argument('--token-file', type=Path)
     parser.add_argument('--login-file', type=Path)
+    parser.add_argument('--nextcloud-config', type=Path, help='服务端 Nextcloud 授权配置文件')
     parser.add_argument('--extra-origin', action='append', default=[])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--http', type=int, metavar='PORT')
     mode.add_argument('--export', metavar='FOLDER')
     args = parser.parse_args()
+    args.cloud = None
+    if args.nextcloud_config:
+        from archive_nextcloud import NextcloudArchive
+        args.cloud = json.loads(args.nextcloud_config.read_text(encoding='utf-8'))
+        NextcloudArchive(args.cloud).close()
     if args.proxy_host is not None or args.token_file or args.login_file:
         if not (args.proxy_host and args.token_file and args.http and args.root and args.root.is_dir()) or args.output:
             parser.error('在线模式需要 --http --root --proxy-host --token-file，禁止 --output')
@@ -359,7 +440,7 @@ def main():
             from mcp_login import Login
             login = Login(args.login_file)
         with server(args.http, args.root, args.output, args.allow_write, host=args.proxy_host,
-                    token=token, login=login, extra_origins=args.extra_origin) as http:
+                    token=token, login=login, extra_origins=args.extra_origin,cloud=args.cloud) as http:
             http.serve_forever()
     else:
         stdio(args)

@@ -2242,7 +2242,7 @@ class Window(Ui.QMainWindow):
                 return reply.get(timeout=10 if '10 秒无回复' in message else 118)
             except Empty:
                 return False
-        client = McpClient(address,self.api_keys['mcp'],prompt)
+        client = McpClient(address,self.api_keys['mcp'],prompt,self.progress.emit)
 
         def choose(tools):
             if not tools:
