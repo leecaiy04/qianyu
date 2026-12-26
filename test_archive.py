@@ -164,6 +164,8 @@ class Archive(unittest.TestCase):
                          {'两重','2024-02-29','初步设计','定稿','v2'})
         self.assertEqual(self.tags('xxxxv1.doc'), {'v1'})
         self.assertEqual(self.tags('20250229未定稿.pdf'), set())
+        self.assertEqual(self.tags('2025/2025年0月/年度台账.pdf'), {'2025-00','台账'})
+        self.assertEqual(self.tags('2025年12月/会议通知.pdf'), {'2025-12','通知'})
         hit = classify('初稿/定稿送审稿第3版.pdf')
         self.assertEqual([i['name'] for i in hit['matches']], ['v3'])
         self.assertEqual(len(hit['conflicts']), 1)

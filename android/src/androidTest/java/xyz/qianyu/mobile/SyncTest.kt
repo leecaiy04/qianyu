@@ -147,6 +147,7 @@ class SyncTest {
         check(!leap.matches(Label("2024-02")))
         check(leap.matches(Label("2024-02-28至2024-03-01")))
         check(TagPeriod.parse("2023-02-29")==null && TagPeriod.parse("2026-02至2025")==null)
+            check(TagPeriod.parse("2025-00")==TagPeriod.parse("2025年0月"))
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("dates.db")
         Library(context,"dates").use { db ->

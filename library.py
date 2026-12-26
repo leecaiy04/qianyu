@@ -754,16 +754,68 @@ def tag_path(tag):
 
 
 def date_span(value):
-    match = re.fullmatch(r'(\d{4})(?:[-./年](\d{1,2})(?:[-./月](\d{1,2})日?|月)?|年)?',value.strip())
+    match = re.fullmatch(r'(\d{4})(?:[-._/年](\d{1,2})(?:[-._/月](\d{1,2})日?|月)?|年)?',value.strip())
     if not match:
         return
     year,month,day = (int(part) if part else None for part in match.groups())
+    # 0 month is the canonical label for a year without a specified month.
+    if month == 0:
+        if day is not None:
+            return
+        month = None
     try:
         first = date(year,month if month is not None else 1,day if day is not None else 1)
         last = first if day else date(year,month,calendar.monthrange(year,month)[1]) if month else date(year,12,31)
         return first.isoformat(),last.isoformat()
     except ValueError:
         return
+
+
+TIME_TOKEN = re.compile(
+    r'(?<!\d)(?:'
+    r'(?:19|20)\d{2}\d{2}\d{2}|'
+    r'(?:19|20)\d{2}年\d{1,2}月(?:\d{1,2}日?)?|'
+    r'(?:19|20)\d{2}[-._/]\d{1,2}(?:[-._/]\d{1,2})?|'
+    r'(?:19|20)\d{2}(?!\d|[-._/]\d|年\d)'
+    r')(?!\d)')
+
+
+def format_time_label(year, month=None, day=None):
+    """Format a time tag as ISO-like year, month, and day fields."""
+    if month in (None, 0):
+        return '%04d-00' % year
+    if day is None:
+        return '%04d-%02d' % (year, month)
+    return '%04d-%02d-%02d' % (year, month, day)
+
+
+def time_label(value):
+    """Validate one date-like token and return its canonical time label."""
+    token = value.strip()
+    if re.fullmatch(r'(?:19|20)\d{6}', token):
+        return format_time_label(int(token[:4]),int(token[4:6]),int(token[6:])) \
+            if date_span('%s-%s-%s' % (token[:4],token[4:6],token[6:])) else None
+    match = re.fullmatch(r'((?:19|20)\d{2})年(\d{1,2})月(?:(\d{1,2})日?)?', token)
+    if match:
+        year, month, day = (int(part) if part else None for part in match.groups())
+        if not date_span(token):
+            return
+        return format_time_label(year,month,day)
+    match = re.fullmatch(r'((?:19|20)\d{2})[-._/](\d{1,2})(?:[-._/](\d{1,2}))?', token)
+    if match:
+        year, month, day = (int(part) if part else None for part in match.groups())
+        if not date_span(token):
+            return
+        return format_time_label(year,month,day)
+    if re.fullmatch(r'(?:19|20)\d{2}', token):
+        return format_time_label(int(token),None,None)
+
+
+def filename_time_labels(text):
+    for match in TIME_TOKEN.finditer(text):
+        label = time_label(match.group())
+        if label:
+            yield label
 
 
 FILE_DATE = re.compile(r'(?<!\d)((?:19|20)\d{2})(?:(\d{2})(\d{2})|[-._年](\d{1,2})[-._月](\d{1,2})日?)(?!\d)')

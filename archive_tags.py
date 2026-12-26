@@ -6,11 +6,10 @@ import re
 import tempfile
 import unicodedata
 from collections import Counter
-from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
-from library import directory_id, scan, scan_scopes
+from library import directory_id, filename_time_labels, scan, scan_scopes
 from prepare_import import validate_plan
 import archive_profile as profile
 
@@ -36,8 +35,6 @@ GROUPS = {
 }
 RULES = [(group, color, name, re.compile(pattern))
          for group, (color, terms) in GROUPS.items() for name, pattern in terms.items()]
-DAY = re.compile(r'(?<!\d)((?:19|20)\d\d)(?:(\d\d)(\d\d)|年(\d{1,2})月(\d{1,2})日?|'
-                 r'[-._/](\d{1,2})[-._/](\d{1,2}))(?!\d)')
 VERSION = re.compile(r'(?:v(?:er(?:sion)?)?\.?\s*|版本\s*)(\d{1,4}(?:\.\d{1,4}){0,3})'
                      r'(?![a-z0-9]|\.\d)|第(\d{1,4})版', re.I)
 SINGLE = {'时间', '版本/稿件', '版本/编号'}
@@ -48,12 +45,8 @@ def clues(part):
     text = unicodedata.normalize('NFKC', part)
     hits = [(group, color, name, match.group())
             for group, color, name, regex in RULES for match in [regex.search(text)] if match]
-    for match in DAY.finditer(text):
-        try:
-            day = date(*(int(n) for n in match.groups() if n))
-        except ValueError:
-            continue
-        hits.append(('时间', 'blue', day.isoformat(), match.group()))
+    for label in filename_time_labels(text):
+        hits.append(('时间', 'blue', label, label))
     for match in VERSION.finditer(text):
         hits.append(('版本/编号', 'grey', 'v' + (match[1] or match[2]), match.group()))
     return hits

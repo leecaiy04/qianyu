@@ -8,6 +8,11 @@ class TimeFields(unittest.TestCase):
     def test_period(self):
         self.assertIsNone(date_span('2025-02-29'))
         self.assertEqual(date_span('2024年2月'),('2024-02-01','2024-02-29'))
+        self.assertEqual(date_span('2025年0月'),('2025-01-01','2025-12-31'))
+        self.assertEqual(time_field(dict(category='时间',name='2025年12月3日')),
+                         ('2025-12-03','2025-12-03'))
+        self.assertEqual(time_field(dict(category='时间',name='2025年0月')),
+                         ('2025-01-01','2025-12-31'))
         tags = {i:dict(category='',name=name,aliases='') for i,name in enumerate(
             ['2024','2024年02月','2024-02-29','2024-01-30至2024-02-01','2024-03-01','非日期'])}
         rows = [dict(id=i,tags={i},missing=False) for i in tags]

@@ -13,7 +13,7 @@ from ai_client import new_api
 from cloud import checkpoint, split_batches
 from documents import available_path
 from extensions import tag_ranker
-from library import FilenameRules, directory_id, filename_dates, tag_path, time_field
+from library import FilenameRules, directory_id, filename_time_labels, tag_path, time_field
 from prepare_import import check, match_plan, validate_plan
 
 
@@ -183,9 +183,9 @@ def local_matches(rows, tags, names, dates, stop, db):
         result.scanned += 1
         found = {}
         if dates:
-            for day in filename_dates(row['name']):
-                tag = dict(name=day, category='时间', color='orange', aliases='')
-                found[day] = (tag, '文件名日期')
+            for label in filename_time_labels(row['name']):
+                tag = dict(name=label, category='时间', color='orange', aliases='')
+                found[label] = (tag, '文件名时间')
         if clues:
             folder, _, filename = row['path'].rpartition('/')
             sources = [(Path(filename).stem, '文件名'), (folder, '目录'), (row['note'], '备注')] if names else []

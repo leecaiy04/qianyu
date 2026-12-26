@@ -13,7 +13,7 @@ from pathlib import Path
 from ai_client import endpoint, new_api
 from cloud import Folder, decode_batch, encode, split_batches, valid_path
 from documents import available_path, extract, SUPPORTED
-from library import filename_dates as dates, scan
+from library import filename_time_labels as dates, scan
 from prepare_import import check, match_plan, validate_plan
 
 
@@ -188,7 +188,7 @@ def process(root, db, plan, config, action='run', ids=()):
             if config.get('dates',True):
                 for tag in dates(filename):
                     definitions.setdefault(tag,['时间','orange',''])
-                    reasons.setdefault(tag, '文件名日期')
+                    reasons.setdefault(tag, '文件名时间')
             tags = set(reasons)
             if preview:
                 for tag in sorted(reasons):

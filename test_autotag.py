@@ -117,7 +117,8 @@ class AutoTag(unittest.TestCase):
         path.write_text('会议',encoding='utf8')
         self.assertEqual(self.act()['added'],3)
         self.assertEqual(self.act()['processed'],0)
-        self.assertEqual(list(dates('2023-02-29 20241201 2025年3月1日')),['2024-12-01','2025-03-01'])
+        self.assertEqual(list(dates('2023-02-29 20241201 2025年3月1日')),
+                         ['2024-12-01','2025-03-01'])
         lib = Library(self.root)
         self.addCleanup(lib.db.close)
         lib.sync(scan(self.root))
