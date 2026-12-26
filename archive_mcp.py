@@ -73,19 +73,23 @@ def browse(root, folder, offset=0):
                 managed=sorted(managed)[offset:offset+50],managedTotal=len(managed))
 
 
-def cloud_tools(allow_write,native=False):
+def cloud_tools(allow_write,native=False,*,synology=False):
+    prefix,service = ('synology','群晖 Drive') if synology else ('nextcloud','Nextcloud')
     browse_tool,organize_tool = deepcopy(TOOLS[0]),deepcopy(TOOLS[-1])
-    browse_tool.update(name='nextcloud_folders',description='按页查看 Nextcloud 授权目录，使用相对路径，根目录填 .')
-    organize_tool.update(name='nextcloud_organize',description=
-        '内网 Nextcloud。仅按目录和文件名独立规划，跳过独立子库。先 preview，再与用户商定规则并重新预览。'
+    browse_tool.update(name=prefix+'_folders',description='按页查看 '+service+' 授权目录，根目录填 .')
+    organize_tool.update(name=prefix+'_organize',description=
+        '内网 '+service+'。仅按目录和文件名独立规划，跳过独立子库。先 preview，再与用户商定规则并重新预览。'
         'confirm 需同一 revision 和 approved，reuse 时沿用已选分类。仅写入 .qianyu，不读取原件。')
     props = organize_tool['inputSchema']['properties']
     del props['inspect']
+    if synology:
+        browse_tool['inputSchema']['properties']['folder']['enum'] = ['.']
+        props['folder']['description'] = '请从 synology_folders 的结果中选择一个目录原名'
     if not allow_write:
         props['mode']['enum'] = ['preview']
-        organize_tool['description'] = '只读预览 Nextcloud 指定目录，跳过独立子库。'
+        organize_tool['description'] = '只读预览 '+service+' 指定目录，跳过独立子库。'
     tools = [browse_tool,organize_tool]
-    if native:
+    if native and not synology:
         tools.append(dict(name='nextcloud_publish_tags',
             description='先预览签屿计划与 Nextcloud 原生标签间的差异。仅添加，不删除。原生标签名可能对其他用户可见，必须用户确认后才发布。',
             inputSchema=dict(type='object',required=['folder'],additionalProperties=False,properties=dict(
@@ -96,9 +100,23 @@ def cloud_tools(allow_write,native=False):
     return tools
 
 
-def invoke(params, root, output, allow_write=False, online=False, ask=None, cloud=None, progress=None):
+def invoke(params, root, output, allow_write=False, online=False, ask=None, cloud=None, progress=None,
+           synology=None):
     name, args = params.get('name'), params.get('arguments')
     if isinstance(args, dict):
+        if synology and name in ('synology_folders','synology_organize'):
+            from archive_synology import SynologyArchive
+            remote = SynologyArchive(synology,progress)
+            if args.get('mode','preview')!='preview' and not (allow_write and synology.get('write') is True):
+                raise ValueError('当前群晖 Drive 仅允许预览')
+            if name=='synology_folders' and 'folder' in args and set(args)<={'folder','offset'}:
+                with remote.drive:
+                    return remote.browse(**args)
+            if (name=='synology_organize' and 'folder' in args and
+                    set(args)<=set(TOOLS[-1]['inputSchema']['properties'])-{'inspect'}):
+                remote.resolve(args['folder'])
+                with remote.drive:
+                    return organize(None,workflow=True,remote=remote,ask=ask,**args)
         if cloud and name in ('nextcloud_folders','nextcloud_organize','nextcloud_publish_tags'):
             from archive_nextcloud import NextcloudArchive
             remote = NextcloudArchive(cloud,progress)
@@ -133,7 +151,8 @@ def invoke(params, root, output, allow_write=False, online=False, ask=None, clou
     raise ValueError('请按工具说明填写参数')
 
 
-def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None, cloud=None, progress=None):
+def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None, cloud=None, progress=None,
+        synology=None):
     def error(code, message):
         return dict(jsonrpc='2.0', id=key, error=dict(code=code, message=message))
 
@@ -167,11 +186,13 @@ def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None,
             available[-1]['inputSchema']['properties']['mode']['enum'] = ['preview']
         if cloud:
             available.extend(cloud_tools(allow_write and cloud.get('write') is True,cloud.get('native') is True))
+        if synology:
+            available.extend(cloud_tools(allow_write and synology.get('write') is True,synology=True))
         result = dict(tools=available)
     elif method == 'tools/call':
         try:
-            use_cloud = cloud and str(params.get('name')).startswith('nextcloud_')
-            summary = invoke(params, root, output, allow_write, online, ask,cloud,progress)
+            use_cloud = str(params.get('name')).startswith(('nextcloud_','synology_'))
+            summary = invoke(params, root, output, allow_write, online, ask,cloud,progress,synology)
             if online and not use_cloud and 'plan' in summary:
                 summary['plan'] = Path(summary['plan']).relative_to(root.resolve()).as_posix()
             message = json.dumps(summary, ensure_ascii=False)
@@ -207,7 +228,7 @@ def local_cloud(cloud, headers, peer):
 
 
 def server(port, root=None, output=None, allow_write=False, *, host=None, token=None,
-           login=None, extra_origins=(),cloud=None):
+           login=None, extra_origins=(),cloud=None,synology=None):
     online = host is not None
     if online and (not host or not token or len(token) < 32 or not token.isascii() or not root):
         raise ValueError('在线模式需要主机名、授权目录和至少 32 字符的随机令牌')
@@ -317,7 +338,8 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
                         send(dict(jsonrpc='2.0',method='notifications/progress',
                                   params=dict(progressToken=key,progress=count,message=message)))
                 scope = local_cloud(cloud,self.headers,self.client_address[0]) if online else cloud
-                reply = rpc(data, root, output, allow_write, online, ask,scope,progress)
+                drive = local_cloud(synology,self.headers,self.client_address[0]) if online else synology
+                reply = rpc(data, root, output, allow_write, online, ask,scope,progress,drive)
             finally:
                 busy.release()
             if streaming:
@@ -399,7 +421,7 @@ def stdio(args):
                 ask = lambda message,seconds: prompts.ask(send,message,seconds)
         except (ValueError, RecursionError):
             pass
-        reply = rpc(line,args.root,args.output,args.allow_write,ask=ask,cloud=args.cloud)
+        reply = rpc(line,args.root,args.output,args.allow_write,ask=ask,cloud=args.cloud,synology=args.synology)
         if reply:
             send(reply)
 
@@ -413,12 +435,18 @@ def main():
     parser.add_argument('--token-file', type=Path)
     parser.add_argument('--login-file', type=Path)
     parser.add_argument('--nextcloud-config', type=Path, help='服务端 Nextcloud 授权配置文件')
+    parser.add_argument('--synology-config', type=Path, help='服务端群晖 Drive 授权配置文件')
     parser.add_argument('--extra-origin', action='append', default=[])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--http', type=int, metavar='PORT')
     mode.add_argument('--export', metavar='FOLDER')
     args = parser.parse_args()
     args.cloud = None
+    args.synology = None
+    if args.synology_config:
+        from archive_synology import SynologyArchive
+        args.synology = json.loads(args.synology_config.read_text(encoding='utf-8'))
+        SynologyArchive(args.synology)
     if args.nextcloud_config:
         from archive_nextcloud import NextcloudArchive
         args.cloud = json.loads(args.nextcloud_config.read_text(encoding='utf-8'))
@@ -440,7 +468,8 @@ def main():
             from mcp_login import Login
             login = Login(args.login_file)
         with server(args.http, args.root, args.output, args.allow_write, host=args.proxy_host,
-                    token=token, login=login, extra_origins=args.extra_origin,cloud=args.cloud) as http:
+                    token=token, login=login, extra_origins=args.extra_origin,cloud=args.cloud,
+                    synology=args.synology) as http:
             http.serve_forever()
     else:
         stdio(args)

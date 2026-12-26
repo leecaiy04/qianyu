@@ -32,7 +32,7 @@ jobs:
           sh build.sh
           test -f "dist/qianyu-${version}-archive-mcp.zip"
           python3 -m zipfile -e "dist/qianyu-${version}-archive-mcp.zip" "$RUNNER_TEMP/archive"
-          (cd "$RUNNER_TEMP/archive" && python3 -m unittest test_archive test_archive_nextcloud)
+          (cd "$RUNNER_TEMP/archive" && python3 -m unittest test_archive test_archive_nextcloud test_archive_synology)
           deb="dist/qianyu_${version}_all.deb"
           test "$(dpkg-deb -f "$deb" Version)" = "$version"
           dpkg-deb -x "$deb" "$RUNNER_TEMP/package"

@@ -2,6 +2,8 @@ import json
 from http.client import HTTPConnection, HTTPSConnection
 from urllib.parse import urlsplit
 
+REMOTE_TOOLS = ('nextcloud_', 'synology_')
+
 
 def endpoint(address):
     url = urlsplit(address)
@@ -18,7 +20,7 @@ def post(address, token, payload, headers=None, prompt=None, progress=None):
     url = endpoint(address)
     transport = HTTPSConnection if url.scheme == 'https' else HTTPConnection
     remote = (isinstance(payload,dict) and payload.get('method')=='tools/call' and
-              str(payload.get('params',{}).get('name','')).startswith('nextcloud_'))
+              str(payload.get('params',{}).get('name','')).startswith(REMOTE_TOOLS))
     connection = transport(url.hostname, url.port, timeout=1800 if remote else 45)
     fields = {'Content-Type':'application/json', 'Accept':'application/json'}
     fields.update(headers or {})
@@ -168,14 +170,15 @@ class McpClient:
         if name not in self.tools or not isinstance(arguments,dict):
             raise ValueError('请选择服务提供的工具，并填写 JSON 对象')
         params = dict(name=name,arguments=arguments)
-        if name.startswith('nextcloud_'):
+        if name.startswith(REMOTE_TOOLS):
             params['_meta'] = dict(progressToken=self.number+1)
         result = self.request('tools/call',params)
         if result.get('isError'):
-            if name.startswith('nextcloud_'):
+            if name.startswith(REMOTE_TOOLS):
+                service = '群晖 Drive' if name.startswith('synology_') else 'Nextcloud'
                 for item in result.get('content',[]):
                     if isinstance(item,dict) and item.get('type')=='text':
-                        raise ValueError('Nextcloud 工具执行失败，'+str(item.get('text',''))[:240])
+                        raise ValueError(service+' 工具执行失败，'+str(item.get('text',''))[:240])
             raise ValueError('MCP 工具执行失败，请检查参数')
         if 'structuredContent' in result:
             return json.dumps(result['structuredContent'],ensure_ascii=False,indent=2)

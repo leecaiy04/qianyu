@@ -158,7 +158,7 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
     scan_scopes([folder])
     if remote:
         if inspect is not None or not workflow:
-            raise ValueError('Nextcloud 整理只依据文件名和目录，不提供读取正文')
+            raise ValueError('网盘整理只依据文件名和目录，不提供读取正文')
         return remote.organize(folder,mode=mode,revision=revision,exclude=exclude,choices=choices,
                                offset=offset,approved=approved,ask=ask,workflow=True,inspect=None,
                                rules=rules,replan=replan,override_exclude=override_exclude)
