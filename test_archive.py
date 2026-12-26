@@ -91,13 +91,13 @@ class Archive(unittest.TestCase):
                 thread = Thread(target=srv.serve_forever)
                 thread.start()
                 try:
-                    client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
+                    client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '',lambda msg:True)
                     self.assertEqual(set(client.discover(lambda:False)), {'list_folders','preview_tags','export_plan','organize_folder'})
                     preview = json.loads(client.call('organize_folder', dict(folder='.')))
                     self.assertEqual(preview['skippedExamples'], ['甲'])
                     self.assertFalse(preview['written'])
                     confirmed = json.loads(client.call('organize_folder',dict(folder='.',mode='confirm',
-                                                                              revision=preview['revision'])))
+                                                                              approved=[t['category'] for t in preview['taxonomy']],revision=preview['revision'])))
                     self.assertTrue(confirmed['written'])
                     result = json.loads(client.call('export_plan', dict(folder='甲')))
                 finally:
@@ -121,7 +121,7 @@ class Archive(unittest.TestCase):
                 thread = Thread(target=srv.serve_forever)
                 thread.start()
                 try:
-                    client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '')
+                    client = McpClient('http://127.0.0.1:%d/mcp' % srv.server_port, '',lambda msg:True)
                     with self.assertRaisesRegex(ValueError,'403'):
                         client.discover(lambda:False)
                     for accept, status in [('text/html', 200), ('text/event-stream', 405)]:
@@ -144,7 +144,12 @@ class Archive(unittest.TestCase):
                         for path in ('子库/下级','..','/etc'):
                             with self.assertRaises(ValueError):
                                 client.call(name,dict(folder=path))
-                    result = json.loads(client.call('organize_folder',dict(folder='项目',mode='auto')))
+                    with self.assertRaises(ValueError):
+                        client.call('organize_folder',dict(folder='项目',mode='auto'))
+                    plan = json.loads(client.call('organize_folder',dict(folder='项目')))
+                    result = json.loads(client.call('organize_folder',dict(folder='项目',mode='confirm',
+                        approved=['项目/阶段'],revision=plan['revision'])))
+                    self.assertEqual(json.loads((root/result['plan']).read_text())['files'][0]['tags'],['可研'])
                     self.assertEqual(result['plan'], '项目/.qianyu/plan.json')
                     self.assertTrue((root/result['plan']).is_file())
                 finally:
@@ -183,6 +188,28 @@ class Archive(unittest.TestCase):
                 self.assertFalse(any(r['tags'] for r in lib.files()))
             finally:
                 lib.db.close()
+
+    def test_permissions(self):
+        from archive_consent import Prompts
+        prompts = Prompts()
+        sent = []
+        self.assertFalse(prompts.ask(sent.append,'test',0.01))
+        self.assertFalse(prompts.answer(dict(id=sent[0]['id'],result=dict(action='accept',content=dict(approve=True)))))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'a.txt').write_text('可研批复')
+            args = dict(folder='.',mode='confirm',inspect='a.txt',approved=['项目/阶段'],
+                        revision=organize(root,'.',workflow=True)['revision'])
+            call = dict(name='organize_folder',arguments=args)
+            with self.assertRaises(ValueError):
+                invoke(call,root,None,True)
+            with patch('archive_consent.os.read',side_effect=AssertionError):
+                denied = invoke(call,root,None,True,ask=lambda msg,t:t!=10)
+                self.assertFalse(denied['written'])
+            if os.name=='posix':
+                result = invoke(call,root,None,True,ask=lambda msg,t:True)
+                self.assertTrue(result['content']['read'])
+                self.assertEqual(list(result['content']['tags']),['可研'])
 
     def test_auto(self):
         with tempfile.TemporaryDirectory() as tmp:

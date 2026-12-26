@@ -80,10 +80,12 @@ class Scanner(Core.QThread):
 
 
 class Window(Ui.QMainWindow):
+    mcp_question = Core.pyqtSignal(str,object)
     progress = Core.pyqtSignal(str)
 
     def __init__(self, folder=None):
         super().__init__()
+        self.mcp_question.connect(self.answer_mcp)
         available = Ui.QApplication.primaryScreen().availableGeometry()
         self.resize(min(1230, available.width() - 36), min(765, available.height() - 60))
         self.setWindowTitle('签屿 · 文件标签管理')
@@ -2213,12 +2215,34 @@ class Window(Ui.QMainWindow):
 
         self.run_tool('生成摘要',work,review)
 
+    def answer_mcp(self,message,reply):
+        box = Ui.QMessageBox(self)
+        box.setWindowTitle('MCP · 操作确认')
+        box.setTextFormat(Qt.PlainText)
+        box.setText(message)
+        box.setStandardButtons(Ui.QMessageBox.Yes | Ui.QMessageBox.No)
+        box.setDefaultButton(Ui.QMessageBox.No)
+        timeout = Core.QTimer(box)
+        timeout.setSingleShot(True)
+        timeout.timeout.connect(box.reject)
+        timeout.start(9500 if '10 秒无回复' in message else 115000)
+        reply.put(box.exec_()==Ui.QMessageBox.Yes)
+        box.deleteLater()
+
     def mcp_tools(self):
         address = self.settings.value('ai/mcp','')
         if not address:
             self.ai_settings()
             return
-        client = McpClient(address,self.api_keys['mcp'])
+        def prompt(message):
+            from queue import Queue, Empty
+            reply = Queue()
+            self.mcp_question.emit(message,reply)
+            try:
+                return reply.get(timeout=10 if '10 秒无回复' in message else 118)
+            except Empty:
+                return False
+        client = McpClient(address,self.api_keys['mcp'],prompt)
 
         def choose(tools):
             if not tools:

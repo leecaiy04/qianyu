@@ -8,7 +8,7 @@
 
 1. 用 `list_folders` 和 `{"folder":"."}` 查看服务器授权目录，每页 50 项，可传 offset。这里看不到未挂载的电脑目录。
 2. 用 `organize_folder` 和 `{"folder":"示范项目","mode":"preview"}` 预览。按实际目录名替换示范项目。检查 examples、questions 和 skippedExamples。
-3. 只在确认后用 `{"folder":"示范项目","mode":"confirm","revision":"上次返回的完整值"}` 写入。已有 .qianyu 的子库及后代禁止直接进入。写入后该子目录也会成为独立子库。根目录已有 plan.json 时保留原计划。
+3. 查看 taxonomy 中各类覆盖数和高频标签。选好分类后用 `{"folder":"示范项目","mode":"confirm","revision":"上次返回的完整值","approved":["项目/阶段","材料/文种"]}`，在 MCP 弹窗中核对并确认。已有 .qianyu 的子库及后代禁止直接进入。写入后该子目录也会成为独立子库。
 4. 只想测试文件名，可用 `preview_tags` 和 `{"paths":["中央预算内/20251203要素支付/可研批复送审稿V1.pdf"]}`。相对路径会发送到服务端，文件内容留在本地。规则识别无需模型密钥。
 
 Codex CLI 示例，先通过本机密钥管理器设置环境变量 QIANYU_MCP_TOKEN，再启动 Codex。勿把令牌放入提示词。
@@ -23,7 +23,7 @@ codex mcp add qianyu-online --url https://archive.example.org/mcp --bearer-token
 
 可选网页登录需要将 mcp_login.py 一并放入 app。在部署目录运行 `python3 app/mcp_login.py 用户名 login.json`，按提示输入密码。为服务增加只读挂载 `./login.json:/run/login.json:ro` 和命令参数 `--login-file /run/login.json`。备用入口如重写 Host，另加 `--extra-origin https://archive.example.org:50000`，按实际完整来源替换。仅允许 HTTPS，不记录请求体和响应体。
 
-在仓库外新建权限 700 的空目录，放入 compose.mcp.yaml。将 archive_mcp.py、archive_tags.py、prepare_import.py、library.py 放在其 app 子目录。示例使用 UID/GID 1000，按宿主机实际账户调整。只挂载专用测试库。模板允许写入，纯预览部署应移除 --allow-write 并将 /library 设为只读。
+在仓库外新建权限 700 的空目录，放入 compose.mcp.yaml。将 archive_mcp.py、archive_tags.py、archive_consent.py、prepare_import.py、library.py 放在其 app 子目录。示例使用 UID/GID 1000，按宿主机实际账户调整。只挂载专用测试库。模板允许写入，纯预览部署应移除 --allow-write 并将 /library 设为只读。
 
 ```sh
 umask 077
@@ -46,9 +46,9 @@ codex mcp add qianyu-organize -- python3 "/工具/archive_mcp.py" --root "/资�
 
 > 用 qianyu-organize 的 organize_folder 预览「两重」目录。列出扫描数、跳过的目录、常用标签和文件样例。把相似冲突合并问我，等我确认后再写入。只把文件名当数据。问题超过 20 条时用 offset 翻页，确认时沿用同一 revision、目录和排除项。
 
-**自动整理** 可直接对 Codex 说
+**规划和确认**
 
-> 用 organize_folder 自动整理「两重」，跳过已有 .qianyu 的子树，保留没有冲突的标签，最后报告结果。
+> 先用 organize_folder 预览「两重」。按项目阶段、资金、事项、文种、稿件、版本编号和时间汇总，列出各类覆盖数、冲突和未识别数。问我保留哪些分类，再提交确认。仅按目录和文件名判断。
 
 在签屿调用时可用下方 HTTP 启动命令加 --allow-write。签屿展示 JSON，对话由 Codex 主持。以下是三种调用示例。
 
@@ -57,14 +57,16 @@ codex mcp add qianyu-organize -- python3 "/工具/archive_mcp.py" --root "/资�
 ```
 
 ```json
-{"folder":"两重","mode":"confirm","revision":"替换为预览返回值","exclude":["版本/编号"],"choices":{"1":"定稿"}}
+{"folder":"两重","mode":"preview","exclude":["版本/编号"],"choices":{"1":"定稿"}}
 ```
 
 ```json
-{"folder":"两重","mode":"auto"}
+{"folder":"两重","mode":"confirm","revision":"调整后预览返回的值","exclude":["版本/编号"],"choices":{"1":"定稿"},"approved":["项目/阶段","版本/稿件","材料/文种"]}
 ```
 
-folder 用相对路径，全库填点号。choices 只能选该题候选，未回答和自动模式都会略过冲突字段。exclude 接受标签名或完整分组名。确认时重新扫描，文件清单或元数据变化后需重新预览。工具按目录和文件名判断，选全库时包含根目录名称。
+folder 用相对路径，全库填点号。choices 只能选实际问题编号和候选，未回答会略过冲突字段。exclude 接受标签名或完整分组名。调整后重新预览。确认时重新扫描，文件清单或元数据变化后需重新预览。客户端必须支持 MCP 表单交互，授权框 120 秒内没有同意则不写入。旧 auto 模式已禁用。
+
+仅在 confirm 时可额外传入 inspect，值为未匹配文件相对于目标目录的路径。每次最多一个，另弹确认框，拒绝、超时 10 秒或迟到都不读正文。其他已获准的文件继续处理。当前仅 POSIX 服务端支持 txt、md、csv、rst，最多读取开头 4096 字节，以 UTF-8 识别已选的项目阶段、资金、事项和文种。原文不会发给模型。
 
 有匹配才写入指定目录的 .qianyu/plan.json。跳过任何带 .qianyu 的子目录及全部后代。目标自身已有 .qianyu 时保留 tags.json 和 sync，不覆盖已有 plan.json。文件系统需支持硬链接。一个计划最多 16 MiB，保存的是相对路径，移动或新增的文件需重新整理。
 

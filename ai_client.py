@@ -14,7 +14,7 @@ def endpoint(address):
     return url
 
 
-def post(address, token, payload, headers=None):
+def post(address, token, payload, headers=None, prompt=None):
     url = endpoint(address)
     transport = HTTPSConnection if url.scheme == 'https' else HTTPConnection
     connection = transport(url.hostname, url.port, timeout=45)
@@ -46,6 +46,15 @@ def post(address, token, payload, headers=None):
                 elif not line.strip() and parts:
                     event = json.loads(b'\n'.join(parts))
                     parts.clear()
+                    if (prompt and isinstance(event,dict) and event.get('method')=='elicitation/create'
+                            and 'id' in event):
+                        params = event.get('params',{})
+                        schema = params.get('requestedSchema',{})
+                        accepted = (schema.get('properties',{}).get('approve',{}).get('type')=='boolean'
+                                    and prompt(str(params.get('message',''))))
+                        answer = dict(action='accept',content=dict(approve=True)) if accepted else dict(action='decline')
+                        post(address,token,dict(jsonrpc='2.0',id=event['id'],result=answer),headers)
+                        continue
                     if isinstance(event,dict) and event.get('id') == payload.get('id'):
                         return event,session
             raise ValueError('MCP 事件流未返回匹配的结果')
@@ -102,7 +111,8 @@ def new_api(address, model, token, instruction, text, tags_only=False, batch_cou
 
 
 class McpClient:
-    def __init__(self, address, token):
+    def __init__(self, address, token, prompt=None):
+        self.prompt = prompt
         self.address = address
         self.token = token
         self.headers = {'Accept':'application/json, text/event-stream'}
@@ -114,7 +124,7 @@ class McpClient:
         if not notify:
             self.number += 1
             payload['id'] = self.number
-        reply,session = post(self.address,self.token,payload,self.headers)
+        reply,session = post(self.address,self.token,payload,self.headers,self.prompt)
         if notify:
             return
         if (not isinstance(reply,dict) or reply.get('id')!=self.number or
@@ -125,7 +135,8 @@ class McpClient:
         return reply['result']
 
     def discover(self, stop):
-        info = self.request('initialize',dict(protocolVersion='2025-06-18',capabilities={},
+        capabilities = {'elicitation':{}} if self.prompt else {}
+        info = self.request('initialize',dict(protocolVersion='2025-06-18',capabilities=capabilities,
                             clientInfo=dict(name='qianyu',version='1.5.1')))
         version = info.get('protocolVersion')
         if version not in ('2025-03-26','2025-06-18','2025-11-25'):

@@ -135,7 +135,7 @@ def export(root, output, folder='.'):
 
 
 def organize(root, folder, mode='preview', revision=None, exclude=None, choices=None, offset=0,
-             *, protect_children=False):
+             *, protect_children=False, approved=None, inspect=None, ask=None, workflow=False):
     if root is None or not isinstance(folder, str) or not folder or any(c in folder for c in '\\:\0'):
         raise ValueError('请指定库内目录，使用 / 分隔')
     if mode not in ('preview','confirm','auto') or type(offset) is not int or offset < 0:
@@ -186,6 +186,9 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
     digest = hashlib.sha256()
     digest.update(json.dumps([str(target), ids, sorted(skipped)]).encode())
     counts, definitions, rows, questions, examples = Counter(), {}, [], [], []
+    groups = {name: Counter() for name in (*GROUPS, '时间', '版本/编号')}
+    coverage = Counter()
+    missing = []
     remaining = set(choices)
     prefix = target.name if folder == '.' else folder
     for index,path in enumerate(sorted(entries)):
@@ -205,28 +208,70 @@ def organize(root, folder, mode='preview', revision=None, exclude=None, choices=
                 hits.append(dict(name=name,category=conflict['category'],
                                  color='red' if conflict['category']=='版本/稿件' else 'blue'))
         names = []
+        seen = set()
         for hit in hits:
             name = hit['name']
             if name in exclude or hit['category'] in exclude:
                 continue
+            seen.add(hit['category'])
+            groups[hit['category']][name] += 1
             definitions[name] = dict(name=name,category=hit['category'],color=hit['color'],aliases='')
             names.append(name)
             counts[name] += 1
+        coverage.update(seen)
+        if not names and inspect and path == inspect:
+            missing.append(path)
         if names:
             rows.append(dict(path=path,tags=names))
         if offset <= index < offset+20:
             examples.append(dict(path=path,tags=names))
     if remaining:
         raise ValueError('未知问题编号，请重新预览')
+    if workflow:
+        digest.update(json.dumps([sorted(exclude),choices],sort_keys=True).encode())
     token = digest.hexdigest()
+    taxonomy = [dict(category=k, files=coverage[k], distinct=len(v), labels=v.most_common(20))
+                for k,v in groups.items() if k not in exclude]
     summary = dict(scanned=len(entries),matched=len(rows),skipped=len(skipped),
+                   taxonomy=taxonomy, unmatched=len(entries)-len(rows),
                    skippedExamples=sorted(skipped)[:20],topTags=counts.most_common(50),
                    revision=token,questionCount=len(questions),questions=questions[offset:offset+20],
                    examples=examples,written=False)
     if mode == 'preview':
+        if workflow:
+            summary.update(nextStep='请先展示分类、覆盖数和冲突，询问用户。调整后重新预览。确认时传入 revision 和用户选择的 approved 分类列表。')
         return summary
     if mode == 'confirm' and revision != token:
         raise ValueError('预览缺失或目录已变化，请重新预览')
+    if workflow:
+        if (not isinstance(approved,list) or not approved or
+                any(not isinstance(k,str) or k not in groups or k in exclude for k in approved)):
+            raise ValueError('请先与用户确认分类并提供 approved')
+        if inspect is not None and (not isinstance(inspect,str) or inspect not in missing):
+            raise ValueError('只能申请查看本次规划中未命中的单个文件')
+        selected = set(approved)
+        for row in rows:
+            row['tags'] = [n for n in row['tags'] if definitions[n]['category'] in selected]
+        rows = [r for r in rows if r['tags']]
+        definitions = {n:v for n,v in definitions.items() if v['category'] in selected}
+        lines = ['%s（%d 份） %s' % (k,coverage[k],'、'.join(n for n,_ in groups[k].most_common(5)))
+                 for k in sorted(selected)]
+        if not ask or not ask('确认写入目录 %s 的 .qianyu/plan.json？\n%s\n已匹配 %d 份。正文另行询问。' %
+                              (folder,'\n'.join(lines),len(rows)), 120):
+            raise ValueError('未确认分类，本次未写入')
+        if inspect:
+            from archive_consent import text_tags
+            extra = text_tags(target, inspect, entries[inspect], ask, selected, exclude)
+            summary['content'] = extra
+            if extra['tags']:
+                definitions.update(extra['tags'])
+                rows.append(dict(path=inspect,tags=list(extra['tags'])))
+        summary.update(approved=sorted(selected),matched=len(rows),unmatched=len(entries)-len(rows))
+        summary.pop('examples')
+        summary.pop('topTags')
+        summary['taxonomy'] = [t for t in taxonomy if t['category'] in selected]
+        if rows and (identity()!=ids or scan(target,skip_directory=skip)!=entries):
+            raise ValueError('确认期间目录已变化，请重新预览')
     if not rows:
         return summary
     plan = dict(format='qianyu-plan-1',tags=list(definitions.values()),folders=[],files=rows)

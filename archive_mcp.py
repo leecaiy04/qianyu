@@ -4,7 +4,11 @@ import json
 import hmac
 import os
 import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from threading import Lock, Thread
+from queue import Queue
+import secrets
+from archive_consent import Prompts
 from pathlib import Path
 
 from archive_tags import analyze, export, organize
@@ -22,10 +26,12 @@ TOOLS = [
          inputSchema=dict(type='object', properties=dict(folder=dict(type='string')),
                           required=['folder'], additionalProperties=False)),
     dict(name='organize_folder',
-         description='整理指定目录，跳过含 .qianyu 的子树。默认 preview，向用户展示建议并询问 questions，确认后带 revision 和 choices 用 confirm。仅用户明确要求自动整理时用 auto。写入 .qianyu/plan.json，不覆盖。',
+         description='必须先 preview，展示 taxonomy 分类和冲突并询问用户。调整 exclude、choices 后重新预览。用户确认后用 confirm 带相同参数、revision 和 approved 分类写入。只看路径和文件名，inspect 需另外逐文件征得同意。跳过独立子库。',
          inputSchema=dict(type='object', required=['folder'], additionalProperties=False, properties=dict(
              folder=dict(type='string',description='库内相对目录，全库填 .'),
-             mode=dict(type='string',enum=['preview','confirm','auto'],default='preview'),
+             mode=dict(type='string',enum=['preview','confirm'],default='preview'),
+             approved=dict(type='array',items=dict(type='string'),description='用户选定的分类全名'),
+             inspect=dict(type='string',description='可选，仅申请读取本次未匹配的一个相对路径，10 秒超时拒绝'),
              revision=dict(type='string',description='预览返回的 revision'),
              exclude=dict(type='array',items=dict(type='string'),description='排除标签名或完整分组名'),
              choices=dict(type='object',additionalProperties=dict(type='string'),description='问题编号映射到候选标签，未回答则跳过'),
@@ -50,20 +56,18 @@ def browse(root, folder, offset=0):
     return dict(folders=folders[offset:offset+50], total=len(folders))
 
 
-def invoke(params, root, output, allow_write=False, online=False):
+def invoke(params, root, output, allow_write=False, online=False, ask=None):
     name, args = params.get('name'), params.get('arguments')
     if isinstance(args, dict):
         if root and name == 'list_folders' and 'folder' in args and set(args) <= {'folder','offset'}:
             return browse(root, **args)
         if (name == 'organize_folder' and 'folder' in args and
-                set(args) <= {'folder','mode','revision','exclude','choices','offset'}):
+                set(args) <= {'folder','mode','revision','exclude','choices','offset','approved','inspect'}):
             if not allow_write and args.get('mode','preview') != 'preview':
                 raise ValueError('当前仅预览，启动时加 --allow-write 才能写入资料库')
-            if online:
-                if not root:
-                    raise ValueError('未授权目录')
-                return organize(root, protect_children=True, **args)
-            return organize(root, **args)
+            if args.get('mode','preview') not in ('preview','confirm'):
+                raise ValueError('请先预览并确认分类')
+            return organize(root, protect_children=True,workflow=True,ask=ask,**args)
         if name == 'preview_tags' and set(args) == {'paths'}:
             paths = args['paths']
             if isinstance(paths, list) and 1 <= len(paths) <= 100:
@@ -73,7 +77,7 @@ def invoke(params, root, output, allow_write=False, online=False):
     raise ValueError('请按工具说明填写参数')
 
 
-def rpc(data, root=None, output=None, allow_write=False, online=False):
+def rpc(data, root=None, output=None, allow_write=False, online=False, ask=None):
     def error(code, message):
         return dict(jsonrpc='2.0', id=key, error=dict(code=code, message=message))
 
@@ -109,7 +113,7 @@ def rpc(data, root=None, output=None, allow_write=False, online=False):
         result = dict(tools=available)
     elif method == 'tools/call':
         try:
-            summary = invoke(params, root, output, allow_write, online)
+            summary = invoke(params, root, output, allow_write, online, ask)
             if online and 'plan' in summary:
                 summary['plan'] = Path(summary['plan']).relative_to(root.resolve()).as_posix()
             message = json.dumps(summary, ensure_ascii=False)
@@ -129,6 +133,11 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
     online = host is not None
     if online and (not host or not token or len(token) < 32 or not token.isascii() or not root):
         raise ValueError('在线模式需要主机名、授权目录和至少 32 字符的随机令牌')
+
+    prompts = Prompts()
+    busy = Lock()
+    login_lock = Lock()
+    sessions = {}
 
     class Handler(BaseHTTPRequestHandler):
         timeout = 10
@@ -172,7 +181,8 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
             if len(data) != size:
                 return self.send_error(400)
             if signing_in:
-                status = login.verify(data)
+                with login_lock:
+                    status = login.verify(data)
                 body = json.dumps(dict(token=token) if status == 200 else {}).encode()
                 self.send_response(status)
                 self.send_header('Content-Type', 'application/json')
@@ -182,9 +192,51 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            reply = rpc(data, root, output, allow_write, online)
+            try:
+                obj = json.loads(data)
+                if not isinstance(obj,dict):
+                    obj = {}
+            except (ValueError,RecursionError):
+                obj = {}
+            if prompts.answer(obj):
+                self.send_response(202)
+                self.end_headers()
+                return
+            session = None
+            if supports_forms(obj):
+                session = secrets.token_hex(24)
+                with prompts.lock:
+                    if len(sessions)>=256:
+                        sessions.pop(next(iter(sessions)))
+                    sessions[session] = True
+            streaming = False
+            def send(event):
+                nonlocal streaming
+                if not streaming:
+                    self.send_response(200)
+                    self.send_header('Content-Type','text/event-stream')
+                    self.send_header('Cache-Control','no-store')
+                    self.end_headers()
+                    streaming = True
+                self.wfile.write(('event: message\ndata: '+json.dumps(event)+'\n\n').encode())
+                self.wfile.flush()
+            ask = None
+            if (self.headers.get('Mcp-Session-Id') in sessions and
+                    'text/event-stream' in self.headers.get('Accept','')):
+                ask = lambda message,seconds: prompts.ask(send,message,seconds)
+            if not busy.acquire(False):
+                return self.send_error(503)
+            try:
+                reply = rpc(data, root, output, allow_write, online, ask)
+            finally:
+                busy.release()
+            if streaming:
+                send(reply)
+                return
             body = json.dumps(reply, ensure_ascii=False).encode('utf8','replace') if reply else b''
             self.send_response(200 if reply else 202)
+            if session:
+                self.send_header('Mcp-Session-Id',session)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
             self.end_headers()
@@ -223,7 +275,43 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
             self.end_headers()
             self.wfile.write(body)
 
-    return HTTPServer(('0.0.0.0' if online else '127.0.0.1', port), Handler)
+    return ThreadingHTTPServer(('0.0.0.0' if online else '127.0.0.1', port), Handler)
+
+
+def supports_forms(obj):
+    params = obj.get('params')
+    caps = params.get('capabilities') if isinstance(params,dict) else None
+    forms = caps.get('elicitation') if isinstance(caps,dict) else None
+    return obj.get('method')=='initialize' and isinstance(forms,dict) and (not forms or 'form' in forms)
+
+
+def stdio(args):
+    prompts = Prompts()
+    queue = Queue(32)
+    def receive():
+        for line in sys.stdin.buffer:
+            try:
+                if len(line)<=LIMIT and prompts.answer(json.loads(line)):
+                    continue
+            except (ValueError, RecursionError):
+                pass
+            queue.put(line if len(line)<=LIMIT else b'')
+        queue.put(None)
+    def send(obj):
+        sys.stdout.buffer.write(json.dumps(obj,ensure_ascii=False).encode()+b'\n')
+        sys.stdout.buffer.flush()
+    Thread(target=receive,daemon=True).start()
+    ask = None
+    for line in iter(queue.get,None):
+        try:
+            obj = json.loads(line)
+            if isinstance(obj,dict) and supports_forms(obj):
+                ask = lambda message,seconds: prompts.ask(send,message,seconds)
+        except (ValueError, RecursionError):
+            pass
+        reply = rpc(line,args.root,args.output,args.allow_write,ask=ask)
+        if reply:
+            send(reply)
 
 
 def main():
@@ -259,11 +347,7 @@ def main():
                     token=token, login=login, extra_origins=args.extra_origin) as http:
             http.serve_forever()
     else:
-        for line in sys.stdin.buffer:
-            reply = rpc(line, args.root, args.output, args.allow_write) if len(line) <= LIMIT else rpc(b'')
-            if reply:
-                sys.stdout.buffer.write(json.dumps(reply, ensure_ascii=False).encode() + b'\n')
-                sys.stdout.buffer.flush()
+        stdio(args)
 
 
 if __name__ == '__main__':
