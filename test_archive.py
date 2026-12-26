@@ -17,6 +17,37 @@ from prepare_import import validate_plan
 
 
 class Archive(unittest.TestCase):
+    def test_login(self):
+        from mcp_login import Login, enroll
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp)/'credentials'
+            with patch('getpass.getpass', return_value='test-secret'):
+                enroll('user', path)
+            self.assertNotIn('test-secret', path.read_text())
+            login = Login(path)
+            with server(0, Path(tmp), host='test', token='a'*48, login=login) as srv:
+                thread = Thread(target=srv.serve_forever)
+                thread.start()
+                try:
+                    def verify(origin, password, status):
+                        conn = HTTPConnection('127.0.0.1', srv.server_port)
+                        conn.request('POST','/mcp',json.dumps(dict(username='user',password=password)),
+                                     {'Host':'test','Origin':origin,'X-Qianyu-Login':'1',
+                                      'Content-Type':'application/json'})
+                        res = conn.getresponse()
+                        body = res.read()
+                        conn.close()
+                        self.assertEqual(res.status,status)
+                        self.assertEqual(b'a'*48 in body,status==200)
+                    verify('https://other','test-secret',403)
+                    verify('https://test','test-secret',200)
+                    for _ in range(5):
+                        verify('https://test','wrong',401)
+                    verify('https://test','test-secret',429)
+                finally:
+                    srv.shutdown()
+                    thread.join()
+
     def tags(self, path):
         return {hit['name'] for hit in classify(path)['matches']}
 

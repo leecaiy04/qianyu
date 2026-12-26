@@ -124,7 +124,8 @@ def rpc(data, root=None, output=None, allow_write=False, online=False):
     return dict(jsonrpc='2.0', id=key, result=result)
 
 
-def server(port, root=None, output=None, allow_write=False, *, host=None, token=None):
+def server(port, root=None, output=None, allow_write=False, *, host=None, token=None,
+           login=None, extra_origins=()):
     online = host is not None
     if online and (not host or not token or len(token) < 32 or not token.isascii() or not root):
         raise ValueError('在线模式需要主机名、授权目录和至少 32 字符的随机令牌')
@@ -141,9 +142,16 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
                 return self.send_error(404)
             hosts = (host,) if online else ('127.0.0.1:%d' % self.server.server_port,
                                             'localhost:%d' % self.server.server_port)
-            if 'Origin' in self.headers or self.headers.get_all('Host', []) not in [[h] for h in hosts]:
+            if self.headers.get_all('Host', []) not in [[h] for h in hosts]:
                 return self.send_error(403)
-            if online:
+            signing_in = online and login and self.headers.get('X-Qianyu-Login') == '1'
+            if signing_in:
+                allowed = ['https://' + host, *extra_origins]
+                if self.headers.get_all('Origin', []) not in [[origin] for origin in allowed]:
+                    return self.send_error(403)
+            elif 'Origin' in self.headers:
+                return self.send_error(403)
+            elif online:
                 auth = self.headers.get_all('Authorization', [])
                 if len(auth) != 1 or not hmac.compare_digest(auth[0].encode(), ('Bearer '+token).encode()):
                     self.send_response(401)
@@ -158,11 +166,22 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
                 size = int(self.headers.get('Content-Length', ''))
             except ValueError:
                 return self.send_error(411)
-            if not 0 < size <= LIMIT:
+            if not 0 < size <= (4096 if signing_in else LIMIT):
                 return self.send_error(413)
             data = self.rfile.read(size)
             if len(data) != size:
                 return self.send_error(400)
+            if signing_in:
+                status = login.verify(data)
+                body = json.dumps(dict(token=token) if status == 200 else {}).encode()
+                self.send_response(status)
+                self.send_header('Content-Type', 'application/json')
+                self.send_header('Cache-Control', 'no-store')
+                self.send_header('X-Content-Type-Options', 'nosniff')
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+                return
             reply = rpc(data, root, output, allow_write, online)
             body = json.dumps(reply, ensure_ascii=False).encode('utf8','replace') if reply else b''
             self.send_response(200 if reply else 202)
@@ -186,7 +205,18 @@ def server(port, root=None, output=None, allow_write=False, *, host=None, token=
                     '3. 在「MCP 密钥（本次）」填写令牌，点击「测试 MCP 并列出工具」。\n\n'
                     '其他客户端请选择 Streamable HTTP。请勿将令牌放入网址。').encode()
             self.send_response(200)
-            self.send_header('Content-Type', 'text/plain; charset=utf-8')
+            if online and login:
+                from mcp_login import PAGE, secrets
+                nonce = secrets.token_hex(16)
+                body = PAGE.replace('NONCE', nonce).encode()
+                self.send_header('Content-Type', 'text/html; charset=utf-8')
+                self.send_header('Content-Security-Policy',
+                    "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; "
+                    "base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; "
+                    "script-src 'nonce-%s'" % nonce)
+                self.send_header('Referrer-Policy','no-referrer')
+            else:
+                self.send_header('Content-Type', 'text/plain; charset=utf-8')
             self.send_header('Vary', 'Accept')
             self.send_header('Cache-Control', 'no-store')
             self.send_header('Content-Length', str(len(body)))
@@ -203,11 +233,13 @@ def main():
     parser.add_argument('--output', type=Path)
     parser.add_argument('--proxy-host', help='反向代理传入的 Host（含端口），仅在隔离网络使用')
     parser.add_argument('--token-file', type=Path)
+    parser.add_argument('--login-file', type=Path)
+    parser.add_argument('--extra-origin', action='append', default=[])
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--http', type=int, metavar='PORT')
     mode.add_argument('--export', metavar='FOLDER')
     args = parser.parse_args()
-    if args.proxy_host is not None or args.token_file:
+    if args.proxy_host is not None or args.token_file or args.login_file:
         if not (args.proxy_host and args.token_file and args.http and args.root and args.root.is_dir()) or args.output:
             parser.error('在线模式需要 --http --root --proxy-host --token-file，禁止 --output')
     if args.output and not args.root:
@@ -219,7 +251,12 @@ def main():
             parser.error(str(exc))
     elif args.http is not None:
         token = args.token_file.read_text().strip() if args.token_file else None
-        with server(args.http, args.root, args.output, args.allow_write, host=args.proxy_host, token=token) as http:
+        login = None
+        if args.login_file:
+            from mcp_login import Login
+            login = Login(args.login_file)
+        with server(args.http, args.root, args.output, args.allow_write, host=args.proxy_host,
+                    token=token, login=login, extra_origins=args.extra_origin) as http:
             http.serve_forever()
     else:
         for line in sys.stdin.buffer:

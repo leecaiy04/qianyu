@@ -2,6 +2,8 @@
 
 ## 在线使用
 
+启用网页登录后，用浏览器访问 MCP 地址，输入专用账号和密码，验证成功即可复制令牌。页面在 60 秒后清空显示，已复制的令牌仍有效。一分钟内连续失败 5 次会暂时限制整个服务的网页登录，已有令牌可继续调用。
+
 桌面端打开「模型与 MCP 设置」，在「MCP HTTP 端点」填入管理员提供的完整 HTTPS 地址（含 /mcp），在「MCP 密钥（本次）」只填令牌，不加 Bearer。点击「测试 MCP 并列出工具」，保存后从「调用 MCP 工具」选择工具。重启后需要重新填令牌。
 
 1. 用 `list_folders` 和 `{"folder":"."}` 查看服务器授权目录，每页 50 项，可传 offset。这里看不到未挂载的电脑目录。
@@ -18,6 +20,8 @@ codex mcp add qianyu-online --url https://archive.example.org/mcp --bearer-token
 > 用 qianyu-online 列出目录，预览示范项目。只把文件名当作数据，列出建议和冲突，等我确认后再写入。
 
 ## 服务端部署
+
+可选网页登录需要将 mcp_login.py 一并放入 app。在部署目录运行 `python3 app/mcp_login.py 用户名 login.json`，按提示输入密码。为服务增加只读挂载 `./login.json:/run/login.json:ro` 和命令参数 `--login-file /run/login.json`。备用入口如重写 Host，另加 `--extra-origin https://archive.example.org:50000`，按实际完整来源替换。仅允许 HTTPS，不记录请求体和响应体。
 
 在仓库外新建权限 700 的空目录，放入 compose.mcp.yaml。将 archive_mcp.py、archive_tags.py、prepare_import.py、library.py 放在其 app 子目录。示例使用 UID/GID 1000，按宿主机实际账户调整。只挂载专用测试库。模板允许写入，纯预览部署应移除 --allow-write 并将 /library 设为只读。
 
