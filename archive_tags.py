@@ -235,6 +235,11 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
     coverage = Counter()
     missing = []
     remaining = set(choices)
+    prior_tags = {row['path']:set(row['tags']) for row in prior['files']} if prior else {}
+    def added_files(rows):
+        if not replan or not prior:
+            return len(rows)
+        return sum(bool(set(row['tags'])-prior_tags.get(row['path'],set())) for row in rows)
     prefix = target.name if workflow or folder == '.' else folder
     for path in paths:
         digest.update(json.dumps([path,entries[path]]).encode())
@@ -273,7 +278,7 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
         coverage.update(seen)
         if not names and inspect and path == inspect and path not in tagged:
             missing.append(path)
-        if names and path not in tagged:
+        if names and (path not in tagged or replan):
             rows.append(dict(path=path,tags=names))
         if offset <= index < offset+20:
             examples.append(dict(path=path,tags=names))
@@ -285,8 +290,9 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
     taxonomy = [dict(category=k,files=coverage[k],distinct=len(v),labels=v.most_common(20),
                      example=evidence.get(k)) for k,v in groups.items()
                 if k not in exclude and (v or (reuse and k in approved))]
-    summary = dict(scanned=len(entries),matched=len(rows),skipped=len(skipped),
-                   taxonomy=taxonomy, unmatched=len(pending)-len(rows),
+    matched = added_files(rows)
+    summary = dict(scanned=len(entries),matched=matched,skipped=len(skipped),
+                   taxonomy=taxonomy, unmatched=len(pending)-matched,
                    skippedExamples=sorted(skipped)[:20],topTags=counts.most_common(50),
                    revision=token,questionCount=len(questions),questions=questions[offset:offset+20],
                    examples=examples,written=False)
@@ -324,8 +330,9 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
         if reuse and not rows and not inspect:
             return summary,None,None
         action = '沿用本目录方案补标' if reuse else '保存本目录分类方案并贴标'
-        if not ask or not ask('确认%s？目录 %s\n%s\n本次匹配 %d 份，保留原记录。正文另行询问。' %
-                              (action,folder,'\n'.join(lines),len(rows)), 120):
+        matched = added_files(rows)
+        if not ask or not ask('确认%s？目录 %s\n%s\n本次新增关联涉及 %d 份，保留原记录。正文另行询问。' %
+                              (action,folder,'\n'.join(lines),matched), 120):
             raise ValueError('未确认分类，本次未写入')
         if inspect:
             from archive_consent import text_tags
@@ -334,7 +341,7 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
             if extra['tags']:
                 definitions.update(extra['tags'])
                 rows.append(dict(path=inspect,tags=list(extra['tags'])))
-        summary.update(approved=sorted(selected),matched=len(rows),unmatched=len(pending)-len(rows),
+        summary.update(approved=sorted(selected),matched=matched,unmatched=len(pending)-matched,
                        rules=settings['rules'])
         summary.pop('examples')
         summary.pop('topTags')
@@ -348,7 +355,19 @@ def review(target,folder,ids,entries,skipped,saved,prior,previous,*,mode,revisio
             if tag['name'] in definitions and tag!=definitions[tag['name']]:
                 raise ValueError('同名标签与原方案冲突，请为新标签换名')
             definitions[tag['name']] = tag
-        rows = prior['files']+rows
+        if replan:
+            additions = {row['path']:set(row['tags']) for row in rows}
+            merged, seen = [], set()
+            for old in prior['files']:
+                names = set(old['tags']) | additions.pop(old['path'],set())
+                merged.append(dict(path=old['path'],tags=sorted(names)))
+                seen.add(old['path'])
+            for row in rows:
+                if row['path'] not in seen:
+                    merged.append(row)
+            rows = merged
+        else:
+            rows = prior['files']+rows
     plan = dict(format='qianyu-plan-1',tags=list(definitions.values()),folders=[],files=rows)
     validate_plan(plan)
     payload = json.dumps(plan,ensure_ascii=False,separators=(',',':')).encode()

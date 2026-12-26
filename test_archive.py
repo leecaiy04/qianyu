@@ -47,7 +47,7 @@ class Archive(unittest.TestCase):
             again = run('学校',replan=True)
             self.assertEqual(again['planning'],'replan')
             self.assertTrue(again['taxonomy'])
-            self.assertEqual(again['matched'],0)
+            self.assertGreaterEqual(again['matched'],1)
             self.assertEqual(again['sampleScope'],'all')
             (root/'学校/南湖校区/毕业典礼.txt').touch()
             preview = run('学校')
@@ -117,11 +117,27 @@ class Archive(unittest.TestCase):
             self.assertEqual(run()['unmatched'],1)
             options = dict(replan=True,rules=[dict(name='青山小学',category='学校')])
             preview = run(**options)
-            self.assertEqual(preview['matched'],1)
+            self.assertEqual(preview['matched'],2)
             run(**options,mode='confirm',revision=preview['revision'],approved=['学校'])
             self.assertEqual(run()['approved'],['学校'])
             plan = json.loads((root/'.qianyu/plan.json').read_text())
             self.assertEqual(validate_plan(plan)[1],{'合同.pdf':{'合同'},'青山小学.txt':{'青山小学'}})
+
+    def test_replan_merges_new_labels_into_existing_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root/'合同.txt').touch()
+            def run(**options):
+                return organize(root,'.',workflow=True,ask=lambda msg,t:True,**options)
+            first = run()
+            run(mode='confirm',revision=first['revision'],approved=['材料/文种'])
+            options = dict(replan=True,rules=[dict(name='合同材料',category='主题',
+                keyword='合同',source='filename')])
+            preview = run(**options)
+            self.assertGreaterEqual(preview['matched'],1)
+            run(**options,mode='confirm',revision=preview['revision'],approved=['主题'])
+            plan = json.loads((root/'.qianyu/plan.json').read_text())
+            self.assertEqual(validate_plan(plan)[1],{'合同.txt':{'合同','合同材料'}})
 
     def test_login(self):
         from mcp_login import Login, enroll
