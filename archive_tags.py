@@ -9,7 +9,7 @@ from collections import Counter
 from functools import lru_cache
 from pathlib import Path
 
-from library import directory_id, filename_time_labels, scan, scan_scopes
+from library import date_span, directory_id, filename_time_labels, scan, scan_scopes
 from prepare_import import validate_plan
 import archive_profile as profile
 
@@ -38,6 +38,10 @@ RULES = [(group, color, name, re.compile(pattern))
 VERSION = re.compile(r'(?:v(?:er(?:sion)?)?\.?\s*|版本\s*)(\d{1,4}(?:\.\d{1,4}){0,3})'
                      r'(?![a-z0-9]|\.\d)|第(\d{1,4})版', re.I)
 SINGLE = {'时间', '版本/稿件', '版本/编号'}
+PARCEL_CODE = re.compile(
+    r'(?:单元[A-Z]{1,8}\d{4}(?=-[A-Z0-9])|'
+    r'[A-Z]{1,8}\d{4}(?=-[A-Z0-9_-]+地块)|'
+    r'(?<!\d)(?:\[\d{4}\]|\d{4}\s+)\d+(?:-\d+)?号地(?=地?块))', re.I)
 
 
 @lru_cache(maxsize=2048)
@@ -45,7 +49,8 @@ def clues(part):
     text = unicodedata.normalize('NFKC', part)
     hits = [(group, color, name, match.group())
             for group, color, name, regex in RULES for match in [regex.search(text)] if match]
-    for label in filename_time_labels(text):
+    # A parcel identifier may look like a year or month. Keep other dates in the same name.
+    for label in filename_time_labels(PARCEL_CODE.sub(' ', text)):
         hits.append(('时间', 'blue', label, label))
     for match in VERSION.finditer(text):
         hits.append(('版本/编号', 'grey', 'v' + (match[1] or match[2]), match.group()))
@@ -69,6 +74,13 @@ def classify(path):
                                                      source=part, keyword=word)
         for group, tags in local.items():
             used.add(group)
+            if group == '时间' and len(tags) > 1:
+                # A document number and a date often repeat the same year.
+                spans = {name: date_span(name) for name in tags}
+                first = max(lo for lo, _ in spans.values())
+                last = min(hi for _, hi in spans.values())
+                if first <= last:
+                    tags = {n: tags[n] for n, span in spans.items() if span == (first, last)}
             if group in SINGLE and len(tags) > 1:
                 conflicts.append(dict(category=group, source=part, candidates=sorted(tags)))
                 continue

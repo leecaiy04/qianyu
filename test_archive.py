@@ -187,6 +187,25 @@ class Archive(unittest.TestCase):
         self.assertEqual([i['name'] for i in hit['matches']], ['v3'])
         self.assertEqual(len(hit['conflicts']), 1)
 
+    def test_archive_parcel_numbers_are_not_dates(self):
+        for code in ('单元AB2014-03', 'AB2014-R13-02地块', 'AB2014-07地块',
+                     '[2013]16-19号地块', '2009 21号地地块'):
+            with self.subTest(code=code):
+                self.assertEqual(self.tags('2022年批文/'+code+'初设.pdf'), {'2022-00','初步设计'})
+                self.assertEqual(self.tags(code+'（20230617）.pdf'), {'2023-06-17'})
+        self.assertEqual(self.tags('2024年5月地块分析.pdf'), {'2024-05'})
+        self.assertEqual(self.tags('单元AB2014-03_20251203.pdf'), {'2025-12-03'})
+
+    def test_archive_nested_time_precision(self):
+        self.assertEqual(self.tags('函〔2025〕12号 2025年12月3日.pdf'), {'2025-12-03'})
+        self.assertEqual(self.tags('2022.6.1 函〔2022〕27号.pdf'), {'2022-06-01'})
+        self.assertEqual(self.tags('2025年 2025-08-00.pdf'), {'2025-08'})
+        for name in ('2023年 2024年9月26日', '2023年9月 2023年10月', '20230926 至 20230928'):
+            with self.subTest(name=name):
+                result = classify('2025年/'+name+'合同.pdf')
+                self.assertEqual([h['name'] for h in result['matches']], ['合同'])
+                self.assertEqual([c['category'] for c in result['conflicts']], ['时间'])
+
     def test_stdio(self):
         payload = dict(jsonrpc='2.0', id=1, method='tools/call',
                        params=dict(name='preview_tags', arguments=dict(paths=['可研.pdf'])))
