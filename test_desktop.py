@@ -42,7 +42,7 @@ class Desktop(unittest.TestCase):
     def settle(self):
         from PyQt5.QtTest import QTest
         deadline = time.monotonic() + 10
-        while self.window.worker or self.window.tool_job.current or self.window.query_job.current:
+        while self.window.worker or self.window.tool_job.current or self.window.query_job.current or self.window.updates.current:
             self.assertLess(time.monotonic(), deadline)
             QTest.qWait(10)
         self.app.processEvents()
@@ -59,6 +59,49 @@ class Desktop(unittest.TestCase):
         dialog.search.setText('不存在的关键词')
         self.assertFalse(dialog.topics.count())
         dialog.close()
+
+    def test_about_is_manual_and_works_without_library(self):
+        from PyQt5 import QtWidgets as Ui
+        from update_ui import AboutDialog
+        from app_version import VERSION
+        window = self.window
+        self.assertTrue(window.more.isEnabled())
+        self.assertFalse(any('更新' in b.text() for b in window.rail.findChildren(Ui.QPushButton)))
+        def select_about(menu,point):
+            actions = {item.text():item for item in menu.actions()}
+            self.assertFalse(any('检查更新' in title for title in actions))
+            actions['关于签屿…'].trigger()
+        result=dict(latest='2.0.0',prerelease=True,newer=True,file='example.deb',size=1024)
+        with patch.object(Ui.QMenu,'exec_',select_about),patch('update_ui.check',return_value=result) as check:
+            window.more.click()
+            dialog = window.findChild(AboutDialog)
+            self.assertTrue(dialog.isVisible())
+            self.assertTrue(any(VERSION in l.text() for l in dialog.findChildren(Ui.QLabel)))
+            dialog.mode.setCurrentIndex(2)
+            dialog.address.setText('user:pass@localhost:1234')
+            dialog.check_button.click()
+            check.assert_not_called()
+            self.assertFalse(window.settings.contains('update/proxy'))
+            dialog.address.setText('localhost:7890')
+            dialog.check_button.click()
+            self.settle()
+            proxy='http://localhost:7890'
+            check.assert_called_once_with(proxy=proxy)
+            self.assertEqual(window.settings.value('update/proxy'),proxy)
+            self.assertTrue(dialog.save_button.isVisible())
+            with patch.object(Ui.QFileDialog,'getSaveFileName',return_value=('path.deb','')), \
+                    patch('update_ui.download',return_value='path.deb') as download:
+                dialog.save_button.click()
+                self.settle()
+                self.assertEqual(download.call_args[0][:3],(result,'path.deb',proxy))
+                self.assertIn('SHA-256',dialog.status.text())
+            dialog.close()
+            window.load(self.home)
+            self.settle()
+            window.more.click()
+            self.assertTrue(dialog.isVisible())
+            check.assert_called_once()
+            dialog.close()
 
     def test_ai_quick_start_opens_guide_or_settings(self):
         from PyQt5 import QtWidgets as Ui

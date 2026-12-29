@@ -27,8 +27,7 @@ from documents import (IMAGES, available_path, clear_documents, duplicates, extr
 from extensions import local_model, publish, rank_tags, windows_menu
 from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, HelpDialog, TagEditor, TagTree, button,
                      file_size, file_symbol, icon, label, line, modified, preview)
-from app_version import VERSION, RELEASE_URL
-from updater import check as check_update
+from update_ui import AboutDialog
 
 
 VIEWS = ['全部文件', '我的星标', '未贴标签', '失联文件','最近打开']
@@ -242,10 +241,6 @@ class Window(Ui.QMainWindow):
                               button('circle-help','帮助与使用教程 (F1)',self.help),
                               button('folder-plus','打开资料库',self.choose)))
         layout.addSpacing(10)
-        version = Ui.QPushButton('v%s · 检查更新' % VERSION)
-        version.setFlat(True)
-        version.clicked.connect(self.check_for_update)
-        layout.addWidget(version)
         self.folders = Ui.QComboBox()
         self.folders.addItem('选择资料库')
         self.folders.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -701,8 +696,7 @@ class Window(Ui.QMainWindow):
         self.completion_paths.setStringList(sorted(path for path in paths if not any(char.isspace() for char in path)))
         self.tag_counts = Counter(key for row in available for key in row['tags'])
         self.show_tags()
-        for widget in (self.more,self.new_tag):
-            widget.setEnabled(bool(self.library))
+        self.new_tag.setEnabled(bool(self.library))
         self.folders.setEnabled(bool(self.library) and not self.worker)
         self.refresh_button.setEnabled(bool(self.library) and not (
             self.worker and self.worker.isInterruptionRequested()))
@@ -2094,45 +2088,13 @@ class Window(Ui.QMainWindow):
     def help(self):
         return self.open_help()
 
-    def check_for_update(self):
-        dialog = Ui.QProgressDialog('正在检查签屿更新…', '取消', 0, 0, self)
-        dialog.setWindowTitle('签屿更新')
-        dialog.setWindowModality(Qt.WindowModal)
-        dialog.setAutoClose(False)
+    def about(self):
+        dialog = self.findChild(AboutDialog)
+        if dialog is None:
+            dialog = AboutDialog(self)
         dialog.show()
-        dialog.canceled.connect(self.updates.cancel)
-        dialog.canceled.connect(dialog.deleteLater)
-        def done(result, error):
-            dialog.reset()
-            dialog.deleteLater()
-            box = Ui.QMessageBox(self)
-            box.setTextFormat(Qt.PlainText)
-            box.setWindowTitle('签屿更新')
-            box.setText('当前版本：%s' % VERSION)
-            download = None
-            if error:
-                box.setInformativeText('检查失败，请稍后重试。\n' + error[:200])
-            else:
-                channel = '试用版' if result['prerelease'] else '正式版'
-                detail = '最新可用版本：%s（%s）' % (result['latest'],channel)
-                if result['newer']:
-                    download = box.addButton('下载安装包', Ui.QMessageBox.ActionRole)
-                    detail += '\n' + result['file']
-                else:
-                    detail += '\n暂无更新'
-                box.setInformativeText(detail)
-            page = box.addButton('查看发布页', Ui.QMessageBox.ActionRole)
-            box.addButton('关闭', Ui.QMessageBox.RejectRole)
-            box.exec_()
-            if box.clickedButton() is page:
-                url = RELEASE_URL if error else result['url']
-            elif download and box.clickedButton() is download:
-                url = result['download']
-            else:
-                return
-            if not Gui.QDesktopServices.openUrl(Core.QUrl(url)):
-                Ui.QMessageBox.warning(self,'无法打开浏览器',url)
-        self.updates.submit(lambda stop:check_update(), done)
+        dialog.raise_()
+        dialog.activateWindow()
 
     def open_help(self, query=''):
         dialog = self.findChild(HelpDialog)
@@ -2406,6 +2368,15 @@ class Window(Ui.QMainWindow):
         dark.setCheckable(True)
         dark.setChecked(bool(Ui.QApplication.instance().property('dark')))
         dark.toggled.connect(self.theme)
+        if self.library:
+            self.library_actions(menu)
+        menu.addSeparator()
+        menu.addAction('帮助与使用教程…', self.help)
+        menu.addAction('关于签屿…', self.about)
+        menu.exec_(self.more.mapToGlobal(Core.QPoint(0,self.more.height())))
+        menu.deleteLater()
+
+    def library_actions(self, menu):
         watch = menu.addAction('监听目录变化')
         watch.setCheckable(True)
         watch.setChecked(self.library.option('watch',False))
@@ -2433,10 +2404,6 @@ class Window(Ui.QMainWindow):
         menu.addAction('本机 AI 自然语言搜索…', self.natural_search).setEnabled(idle)
         menu.addAction('AI 快速开始…', self.ai_quick_start)
         menu.addAction('模型与 MCP 设置…', self.ai_settings).setEnabled(idle)
-        menu.addAction('帮助与使用教程…', self.help)
-        menu.addAction('检查更新…', self.check_for_update)
-        menu.addAction('关于签屿', lambda: Ui.QMessageBox.information(
-            self, '关于签屿', '签屿文件标签管理\n当前版本：%s\n下载页：%s' % (VERSION, RELEASE_URL)))
         menu.addAction('调用 MCP 工具…', self.mcp_tools).setEnabled(idle)
         if self.tool_job.current:
             menu.addAction('停止后台任务', self.stop_tool)
@@ -2471,8 +2438,6 @@ class Window(Ui.QMainWindow):
             system = menu.addMenu('资源管理器文件夹右键菜单')
             system.addAction('添加签屿入口',lambda:windows_menu(True))
             system.addAction('移除签屿入口',lambda:windows_menu(False))
-        menu.exec_(self.more.mapToGlobal(Core.QPoint(0,self.more.height())))
-        menu.deleteLater()
 
     def protected_backup(self, restore):
         title = '合并加密备份' if restore else '加密备份'

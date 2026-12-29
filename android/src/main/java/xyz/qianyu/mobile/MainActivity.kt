@@ -13,14 +13,12 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.*
 import android.content.ActivityNotFoundException
-import okhttp3.OkHttpClient
-import okhttp3.Request
-import org.json.JSONArray
+import java.io.File
 import java.util.concurrent.Executors
 
 class MainActivity : Activity() {
-    private val appVersion = BuildConfig.VERSION_NAME
-    private val releasePage = "https://github.com/leecaiy04/qianyu/releases"
+    private var updateDialog: AlertDialog? = null
+    private var pendingApk: File? = null
     private val worker = Executors.newSingleThreadExecutor()
     private val documents by lazy { Documents(applicationContext) }
     private var rules = emptyMap<String,Set<String>>()
@@ -68,51 +66,26 @@ class MainActivity : Activity() {
     }
     private fun message(text: String) = Toast.makeText(this,text,Toast.LENGTH_LONG).show()
 
-    private fun openReleasePage(url: String = releasePage) {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-        catch (_: ActivityNotFoundException) { message("没有可用的浏览器") }
-    }
-
-    private fun checkForUpdate() {
-        val request=Request.Builder().url("https://api.github.com/repos/leecaiy04/qianyu/releases?per_page=50")
-            .header("Accept","application/vnd.github+json").header("User-Agent","Qianyu").build()
-        val call=OkHttpClient.Builder().callTimeout(15,java.util.concurrent.TimeUnit.SECONDS)
-            .build().newCall(request)
-        val loading=AlertDialog.Builder(this).setTitle("签屿更新")
-            .setMessage("正在检查更新…").setNegativeButton("取消",null).show()
-        loading.setOnDismissListener { call.cancel() }
-        Thread {
-            val result=runCatching {
-                call.execute().use { response ->
-                    check(response.isSuccessful)
-                    val source=checkNotNull(response.body).source()
-                    check(!source.request(4000001L))
-                    androidUpdate(JSONArray(source.readUtf8()),appVersion)
-                }
-            }
-            runOnUiThread {
-                if (isDestroyed || isFinishing || !loading.isShowing) return@runOnUiThread
-                loading.dismiss()
-                val update=result.getOrNull()
-                val box=AlertDialog.Builder(this).setTitle("签屿更新")
-                    .setNeutralButton("查看发布页") { _,_ -> openReleasePage() }
-                    .setNegativeButton("关闭",null)
-                val status=when {
-                    result.isFailure -> "检查失败，请检查网络或稍后重试"
-                    update==null -> "未找到可用的安卓安装包"
-                    update.newer -> {
-                        box.setPositiveButton("下载 APK") { _,_ -> openReleasePage(update.url) }
-                        "发现新版本：${update.version}"
-                    }
-                    else -> "最新可用版本：${update.version}\\n暂无更新"
-                }
-                box.setMessage("当前版本：$appVersion\\n$status").show()
-            }
-        }.start()
+    private fun saveApk(file: File, version: String) {
+        pendingApk=file
+        try {
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                type="application/vnd.android.package-archive"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_TITLE,"Qianyu-$version.apk")
+            },4)
+        } catch (_: ActivityNotFoundException) {
+            file.delete()
+            pendingApk=null
+            message("没有可用的文件保存工具")
+        }
     }
 
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
+        pendingApk=state?.getString("pendingApk")?.takeIf {
+            it.matches(Regex("""update-[a-zA-Z0-9_-]+\.part"""))
+        }?.let { File(cacheDir,it) }
         account=state?.getString("account") ?: prefs.getString("active","local")!!
         directoryAccount=account
         periodText=state?.getString("period").orEmpty()
@@ -1056,9 +1029,11 @@ class MainActivity : Activity() {
             "AI 推荐标签","AI 快速开始","New API 设置","Nextcloud 自动同步")
         if (saved!=null) options.add("上次的云端资料库（离线）")
         options.add("帮助与使用教程")
-        options.add("检查更新（当前 $appVersion）")
+        options.add("关于签屿")
         AlertDialog.Builder(this).setTitle("资料库").setItems(options.toTypedArray()) { _,index ->
-            if (index==options.lastIndex) checkForUpdate() else if (index==options.lastIndex-1) tutorial() else if (index==1) connect() else if (index==2) {
+            if (index==options.lastIndex) {
+                updateDialog=showAbout(this,prefs,::saveApk)
+            } else if (index==options.lastIndex-1) tutorial() else if (index==1) connect() else if (index==2) {
                 val paths=rules.keys.toList()
                 if (paths.isEmpty()) message("当前资料库没有目录标签") else {
                     AlertDialog.Builder(this).setTitle("目录标签").setItems(paths.map { folderLabel(it) }.toTypedArray()) { _,position ->
@@ -1425,6 +1400,27 @@ class MainActivity : Activity() {
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
         super.onActivityResult(code,result,data)
+        if (code==4) {
+            val file=pendingApk ?: return
+            pendingApk=null
+            val uri=data?.data
+            if (result!=RESULT_OK || uri==null) {
+                file.delete()
+                return
+            }
+            worker.execute {
+                val saved=runCatching {
+                    file.inputStream().use { input ->
+                        checkNotNull(contentResolver.openOutputStream(uri)).use { output -> input.copyTo(output) }
+                    }
+                }
+                file.delete()
+                runOnUiThread {
+                    if (!isDestroyed) message(if (saved.isSuccess) "APK 已校验并保存" else "保存失败，请检查存储空间")
+                }
+            }
+            return
+        }
         if (result!=RESULT_OK || data==null) return
         if (code==1) {
             val uris=data.clipData?.let { clip -> (0 until clip.itemCount).map { clip.getItemAt(it).uri } } ?: listOfNotNull(data.data)
@@ -1454,6 +1450,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(state: Bundle) {
+        state.putString("pendingApk",pendingApk?.name)
         state.putString("period",periodText)
         state.putString("account",account); state.putString("destination",destination)
         super.onSaveInstanceState(state)
@@ -1470,6 +1467,8 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        updateDialog?.dismiss()
+        if (isFinishing) pendingApk?.delete()
         search.removeCallbacks(reload)
         preparing?.cancel()
         recommending?.stop()

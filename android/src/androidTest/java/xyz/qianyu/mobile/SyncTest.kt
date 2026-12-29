@@ -17,6 +17,7 @@ import android.provider.MediaStore
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Test
 import java.io.File
+import java.net.Proxy
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -29,6 +30,83 @@ class SyncTest {
         check(update.newer && update.version=="1.9.8-alpha20")
         check(androidUpdate(releases,"1.9.8")?.newer==false)
         check(androidUpdate(JSONArray(),"1.9.8")==null)
+    }
+
+    @Test fun updateProxyOptions() {
+        check(updateClient(updateProxy("system","")).proxy==null)
+        check(updateClient(updateProxy("direct","")).proxy==Proxy.NO_PROXY)
+        val http=updateProxy("http","127.0.0.1:7890")
+        check(http=="http://127.0.0.1:7890" && updateClient(http).proxy?.type()==Proxy.Type.HTTP)
+        val socks=updateProxy("socks5","socks5://127.0.0.1:1080/")
+        check(socks=="socks5://127.0.0.1:1080" && updateClient(socks).proxy?.type()==Proxy.Type.SOCKS)
+        for (item in listOf("host",":90","localhost:0","host:65536","user:password@host:80",
+            "socks5://localhost:80","host:80/path","host:80?query","http://bad host:80")) {
+            check(runCatching { updateProxy("http",item) }.isFailure)
+        }
+    }
+
+    @Test fun aboutOnlyChecksOnRequest() {
+        val test=InstrumentationRegistry.getInstrumentation()
+        val context=test.targetContext
+        val activity=test.startActivitySync(Intent(context,MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val prefs=context.getSharedPreferences("test-update",0)
+        prefs.edit().clear().putString("updateProxy","http://127.0.0.1:7890").apply()
+        test.runOnMainSync {
+            val dialog=showAbout(activity,prefs) { _,_ -> error("Unexpected download") }
+            try {
+                fun findText(view: android.view.View): List<android.widget.TextView> = when (view) {
+                    is android.widget.TextView -> listOf(view)
+                    is android.view.ViewGroup -> (0 until view.childCount).flatMap { findText(view.getChildAt(it)) }
+                    else -> emptyList()
+                }
+                val labels=findText(checkNotNull(dialog.window).decorView)
+                val button=dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
+                check(button.text.toString()=="检查更新")
+                check(labels.any { it.text.contains(BuildConfig.VERSION_NAME) })
+                val address=labels.filterIsInstance<android.widget.EditText>().single()
+                check(address.text.toString()=="127.0.0.1:7890")
+                address.setText("user:pass@localhost:80")
+                button.performClick()
+                check(address.error!=null && prefs.getString("updateProxy","")=="http://127.0.0.1:7890")
+            } finally {
+                dialog.dismiss()
+                activity.finish()
+            }
+        }
+    }
+
+    @Test fun updateIntegrityAndRedirects() {
+        val context=InstrumentationRegistry.getInstrumentation().targetContext
+        val data=ByteArray(90000) { it.toByte() }
+        val url="https://github.com/leecaiy04/qianyu/releases/download/v2.1.0/Qianyu-2.1.0.apk"
+        val info=AndroidUpdate("2.1.0",true,url,data.size.toLong(),"sha256:"+data.digest())
+        val expected="https://release-assets.githubusercontent.com/qianyu/test"
+        var redirect=expected
+        var requests=0
+        val client=updateClient("http://127.0.0.1:7890").newBuilder().addInterceptor { chain ->
+            val req=chain.request()
+            requests++
+            check(req.header("Authorization")==null)
+            val res=Response.Builder().request(req).protocol(Protocol.HTTP_1_1).message("test")
+            if (req.url.toString()==url) res.code(302).header("Location",redirect).body("".toResponseBody()).build()
+            else {
+                check(req.url.toString()==expected)
+                res.code(200).body(data.toResponseBody()).build()
+            }
+        }.build()
+        val folder=File(context.cacheDir,"test-updates").apply { mkdirs() }
+        var progress=0
+        val result=client.downloadUpdate(info,folder,CancellationSignal()) { progress=it }
+        check(result.readBytes().contentEquals(data) && progress==100 && requests==2)
+        result.delete()
+        val stop=CancellationSignal()
+        check(runCatching { client.downloadUpdate(info,folder,stop) { stop.cancel() } }.isFailure)
+        check(runCatching { client.downloadUpdate(info.copy(size=1),folder,CancellationSignal()) {} }.isFailure)
+        check(runCatching { client.downloadUpdate(info.copy(digest="sha256:"+"0".repeat(64)),folder,CancellationSignal()) {} }.isFailure)
+        redirect="http://github.com/unsafe"
+        val previous=requests
+        check(runCatching { client.downloadUpdate(info,folder,CancellationSignal()) {} }.isFailure)
+        check(requests==previous+1 && folder.list()?.isEmpty()==true)
     }
     private fun testGateway(answer: (JSONArray)->JSONArray): RecommendationGateway {
         val mock=OkHttpClient.Builder().addInterceptor { chain ->
