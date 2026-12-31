@@ -28,7 +28,10 @@ class Updates(unittest.TestCase):
             def __exit__(self, *args): pass
             def read(self, limit): return body
         with patch('updater._open', return_value=Response()) as opened:
-            result = check(package='all')
+            with patch('updater.VERSION', '1.9.9'):
+                result = check(package='all')
+            with patch('updater.VERSION', '1.10.0'):
+                self.assertFalse(check(package='all')['newer'])
             self.assertEqual(opened.call_args[0][1], 'system')
             with self.assertRaises(ValueError):
                 check(package='windows')
