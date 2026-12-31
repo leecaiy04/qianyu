@@ -1,12 +1,110 @@
 """Desktop batch review. Only the visible cells need Qt widgets."""
 from pathlib import Path
 
-from PyQt5 import QtCore as Core, QtWidgets as Ui
+from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui
 from PyQt5.QtCore import Qt
 
 from library import tag_path
 from review import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_CONCURRENCY
 from widgets import BASE, button, icon, line
+
+
+class TagPicker(Ui.QTreeWidget):
+    """Hierarchical, tri-state tag chooser shared by batch actions."""
+
+    changed = Core.pyqtSignal()
+
+    def __init__(self, tags, states, counts, total, parent=None):
+        super().__init__(parent)
+        self.setHeaderHidden(True)
+        self.setUniformRowHeights(True)
+        self.setIndentation(17)
+        self.setMinimumHeight(260)
+        self.tag_items = {}
+        self.group_items = {}
+        self._changing = False
+        self._build(tags, states, counts, total)
+        self.itemChanged.connect(self._item_changed)
+        self._sync_groups()
+
+    def _build(self, tags, states, counts, total):
+        root = self.invisibleRootItem()
+        for key, tag in sorted(tags.items(), key=lambda pair: pair[1]['name'].casefold()):
+            parent = root
+            path = ()
+            for part in (piece.strip() for piece in tag.get('category','').split('/') if piece.strip()):
+                path += (part,)
+                if path not in self.group_items:
+                    group = Ui.QTreeWidgetItem(parent, [part])
+                    group.setData(0, Qt.UserRole, None)
+                    group.setFlags(group.flags() | Qt.ItemIsUserCheckable)
+                    group.setCheckState(0, Qt.Unchecked)
+                    group.setForeground(0, Gui.QColor(MUTED))
+                    self.group_items[path] = group
+                parent = self.group_items[path]
+            item = Ui.QTreeWidgetItem(parent)
+            item.setData(0, Qt.UserRole, key)
+            item.setText(0, '%s    ·    %d / %d' % (tag['name'], counts.get(key, 0), total))
+            item.setToolTip(0, tag_path(tag) + ('\n别名：' + tag['aliases'] if tag.get('aliases') else ''))
+            item.setFlags(item.flags() | Qt.ItemIsUserCheckable)
+            item.setCheckState(0, states.get(key, Qt.Unchecked))
+            self.tag_items[key] = item
+
+    def _descendant_tags(self, item):
+        result = []
+        for index in range(item.childCount()):
+            child = item.child(index)
+            key = child.data(0, Qt.UserRole)
+            result.extend([key] if key is not None else self._descendant_tags(child))
+        return result
+
+    def _item_changed(self, item, column):
+        if self._changing:
+            return
+        key = item.data(0, Qt.UserRole)
+        if key is None:
+            state = item.checkState(0)
+            if state in (Qt.Checked, Qt.Unchecked):
+                self._changing = True
+                for child_key in self._descendant_tags(item):
+                    self.tag_items[child_key].setCheckState(0, state)
+                self._changing = False
+        self._sync_groups()
+        self.changed.emit()
+
+    def _sync_groups(self):
+        self._changing = True
+        for group in sorted(self.group_items.values(), key=lambda item: self._depth(item), reverse=True):
+            states = [self.tag_items[key].checkState(0) for key in self._descendant_tags(group)]
+            if not states:
+                state = Qt.Unchecked
+            elif all(value == Qt.Checked for value in states):
+                state = Qt.Checked
+            elif all(value == Qt.Unchecked for value in states):
+                state = Qt.Unchecked
+            else:
+                state = Qt.PartiallyChecked
+            group.setCheckState(0, state)
+        self._changing = False
+
+    def _depth(self, item):
+        depth = 0
+        while item.parent() is not None:
+            depth += 1
+            item = item.parent()
+        return depth
+
+    def states(self):
+        return {key:item.checkState(0) for key,item in self.tag_items.items()}
+
+    def filter(self, text):
+        needle = text.casefold().strip()
+        for key, item in self.tag_items.items():
+            item.setHidden(bool(needle) and needle not in item.toolTip(0).casefold() and
+                            needle not in item.text(0).casefold())
+        for group in self.group_items.values():
+            group.setHidden(bool(needle) and not any(not self.tag_items[key].isHidden()
+                            for key in self._descendant_tags(group)))
 
 
 class ReviewOptions(Ui.QDialog):

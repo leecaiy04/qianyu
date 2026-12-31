@@ -1,0 +1,516 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>签屿界面重构 · 交互草图</title>
+  <style>
+    :root {
+      --ink: #1f2a37;
+      --muted: #6c7886;
+      --line: #d9e0e7;
+      --soft-line: #e9eef2;
+      --paper: #ffffff;
+      --canvas: #eef2f4;
+      --teal: #087f73;
+      --teal-soft: #e2f2ee;
+      --teal-line: #b9ddd5;
+      --blue: #416eb5;
+      --blue-soft: #eaf0fb;
+      --amber: #a96818;
+      --amber-soft: #fff1dd;
+      --violet: #7158a9;
+      --violet-soft: #f0ebfa;
+      --red: #bd5350;
+      --radius: 8px;
+      --shadow: 0 14px 34px rgba(34, 51, 71, .10);
+      --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; padding: 0; color: var(--ink); font-family: var(--font); background: transparent; }
+    body { font-size: 14px; line-height: 1.45; }
+    button, input { font: inherit; }
+    button { cursor: pointer; }
+    .board { max-width: 1560px; margin: 0 auto; padding: 28px 26px 44px; }
+    .board-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; margin: 0 0 22px; }
+    .eyebrow { color: var(--teal); font-weight: 700; font-size: 12px; text-transform: uppercase; letter-spacing: .08em; }
+    h1 { margin: 4px 0 6px; font-size: 28px; line-height: 1.15; }
+    .lead { max-width: 740px; margin: 0; color: var(--muted); }
+    .tabs { display: flex; gap: 4px; padding: 4px; border: 1px solid var(--line); background: #f8fafb; border-radius: 9px; }
+    .tab { border: 0; border-radius: 6px; padding: 8px 14px; color: var(--muted); background: transparent; }
+    .tab.active { color: var(--teal); background: var(--paper); box-shadow: 0 1px 4px rgba(34, 51, 71, .10); font-weight: 700; }
+    .section-label { display: flex; align-items: center; gap: 10px; margin: 26px 0 10px; font-size: 15px; font-weight: 700; }
+    .section-label small { color: var(--muted); font-weight: 400; }
+    .section-label::after { content: ""; height: 1px; flex: 1; background: var(--line); }
+    .principles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; }
+    .principle { min-height: 104px; padding: 15px; border: 1px solid var(--line); border-top: 3px solid var(--teal); border-radius: var(--radius); background: var(--paper); }
+    .principle:nth-child(2) { border-top-color: var(--blue); }
+    .principle:nth-child(3) { border-top-color: var(--amber); }
+    .principle:nth-child(4) { border-top-color: var(--violet); }
+    .number { color: var(--muted); font-size: 12px; font-weight: 700; }
+    .principle strong { display: block; margin: 4px 0; font-size: 15px; }
+    .principle p { margin: 0; color: var(--muted); font-size: 13px; }
+    .principle:nth-child(5) { border-top-color: var(--red); }
+    .view { display: none; }
+    .view.active { display: block; }
+    .artboard { overflow: hidden; border: 1px solid #cfd8e0; border-radius: 10px; background: #dfe6eb; box-shadow: var(--shadow); }
+    .artboard-caption { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-bottom: 1px solid #cbd5dd; color: #566473; background: #edf1f4; font-size: 12px; }
+    .caption-tag { padding: 3px 8px; border: 1px solid #c6d1d9; border-radius: 99px; background: #f9fbfc; color: #536271; }
+    .desktop-shell { display: grid; grid-template-columns: 230px minmax(590px, 1fr) 286px; min-height: 700px; background: var(--paper); }
+    .rail { padding: 16px 13px; border-right: 1px solid var(--line); background: #f5f8fa; }
+    .brand { display: flex; align-items: center; gap: 9px; margin-bottom: 17px; color: var(--teal); font-size: 18px; font-weight: 800; }
+    .brand-mark { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 8px; color: white; background: var(--teal); font-weight: 800; }
+    .library-select { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 9px; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--ink); }
+    .nav-block { margin: 16px 0; }
+    .nav-title { margin: 0 8px 5px; color: var(--muted); font-size: 11px; font-weight: 700; text-transform: uppercase; }
+    .nav-item { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 9px; border-radius: 6px; color: #405164; }
+    .nav-item.current { color: var(--teal); background: var(--teal-soft); font-weight: 700; }
+    .nav-count { color: var(--muted); font-size: 12px; }
+    .tag-search { display: flex; align-items: center; gap: 6px; margin: 8px 0 7px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--muted); }
+    .tag-row { display: flex; align-items: center; gap: 6px; padding: 6px 7px; color: #465667; font-size: 13px; }
+    .tag-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--teal); }
+    .tag-dot.blue { background: var(--blue); }
+    .tag-dot.amber { background: var(--amber); }
+    .tag-dot.violet { background: var(--violet); }
+    .main-panel { min-width: 0; padding: 16px 18px 13px; background: #fff; }
+    .topline { display: flex; align-items: center; gap: 9px; }
+    .crumb { min-width: 0; color: var(--muted); font-size: 12px; }
+    .crumb b { color: var(--ink); }
+    .searchbox { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 180px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); }
+    .top-icon { width: 32px; height: 32px; padding: 0; border: 1px solid var(--line); border-radius: 6px; background: white; color: #556574; }
+    .summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 16px; }
+    .summary h2 { margin: 0; font-size: 20px; }
+    .summary p { margin: 2px 0 0; color: var(--muted); font-size: 12px; }
+    .summary-actions { display: flex; gap: 7px; }
+    .btn { padding: 7px 10px; border: 1px solid var(--line); border-radius: 6px; background: white; color: #415366; }
+    .btn.primary { border-color: var(--teal); background: var(--teal); color: white; font-weight: 700; }
+    .btn.soft { border-color: var(--teal-line); background: var(--teal-soft); color: var(--teal); }
+    .scope-bar { display: flex; align-items: center; gap: 8px; margin: 14px 0 8px; padding: 9px; border: 1px solid var(--teal-line); border-radius: 7px; background: #f4fbf9; }
+    .scope-label { color: var(--teal); font-size: 12px; font-weight: 700; white-space: nowrap; }
+    .segmented { display: flex; gap: 3px; padding: 3px; border: 1px solid #d4e5e0; border-radius: 6px; background: white; }
+    .segment { padding: 5px 8px; border: 0; border-radius: 4px; color: var(--muted); background: transparent; font-size: 12px; }
+    .segment.active { color: var(--teal); background: var(--teal-soft); font-weight: 700; }
+    .scope-hint { margin-left: auto; color: var(--muted); font-size: 11px; white-space: nowrap; }
+    .filterbar { display: flex; align-items: center; gap: 6px; padding: 6px 0 10px; border-bottom: 1px solid var(--soft-line); }
+    .filter-chip { padding: 5px 8px; border: 1px solid var(--line); border-radius: 99px; color: #566575; background: white; font-size: 12px; }
+    .filter-chip.active { border-color: var(--teal-line); color: var(--teal); background: var(--teal-soft); }
+    .filter-spacer { flex: 1; }
+    .list-head, .file-row { display: grid; grid-template-columns: 24px minmax(200px, 1.5fr) minmax(120px, .8fr) 92px 96px; align-items: center; gap: 8px; }
+    .list-head { padding: 9px 7px 5px; color: var(--muted); font-size: 11px; }
+    .file-row { min-height: 61px; padding: 8px 7px; border-top: 1px solid var(--soft-line); }
+    .file-row.selected { background: #f2faf8; }
+    .checkbox { width: 15px; height: 15px; border: 1px solid #aebbc6; border-radius: 3px; background: white; }
+    .checkbox.checked { display: grid; place-items: center; border-color: var(--teal); color: white; background: var(--teal); font-size: 11px; }
+    .file-name { min-width: 0; }
+    .file-name strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+    .file-path { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+    .chips { display: flex; flex-wrap: wrap; gap: 3px; }
+    .chip { padding: 2px 5px; border-radius: 4px; color: var(--teal); background: var(--teal-soft); font-size: 11px; white-space: nowrap; }
+    .chip.blue { color: var(--blue); background: var(--blue-soft); }
+    .chip.amber { color: var(--amber); background: var(--amber-soft); }
+    .date, .kind { color: var(--muted); font-size: 11px; }
+    .selected-bar { display: flex; align-items: center; gap: 8px; margin-top: 10px; padding: 9px 10px; border: 1px solid #d6e5e2; border-radius: 7px; background: #f4fbf9; }
+    .selected-bar strong { color: var(--teal); font-size: 12px; }
+    .selected-bar .btn { padding: 5px 8px; font-size: 12px; }
+    .selected-bar .spacer { flex: 1; }
+    .detail-panel { padding: 16px 15px; border-left: 1px solid var(--line); background: #fbfcfd; }
+    .detail-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    .detail-head strong { font-size: 15px; }
+    .preview { display: grid; place-items: center; height: 165px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: 7px; color: #83909b; background: #f0f4f6; }
+    .detail-name { margin: 0 0 3px; font-size: 15px; line-height: 1.3; }
+    .detail-path { color: var(--muted); font-size: 11px; line-height: 1.35; word-break: break-all; }
+    .detail-section { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--soft-line); }
+    .detail-section h3 { margin: 0 0 8px; font-size: 12px; }
+    .tag-editor { display: flex; flex-wrap: wrap; gap: 5px; padding: 7px; border: 1px solid var(--line); border-radius: 6px; background: white; }
+    .tag-editor .add { color: var(--teal); }
+    .note-box { min-height: 66px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; color: var(--muted); background: white; font-size: 12px; }
+    .menu-card { margin-top: 14px; padding: 10px; border: 1px solid var(--line); border-radius: 7px; background: white; }
+    .menu-card h3 { margin: 0 0 6px; color: var(--muted); font-size: 11px; }
+    .menu-line { display: flex; align-items: center; justify-content: space-between; padding: 6px 4px; color: #475767; font-size: 12px; }
+    .menu-line.group { margin-top: 4px; border-top: 1px solid var(--soft-line); color: var(--ink); font-weight: 700; }
+    .menu-line span:last-child { color: var(--muted); }
+    .tag-workbench { display: grid; grid-template-columns: minmax(330px, .92fr) minmax(460px, 1.08fr); gap: 0; overflow: hidden; border: 1px solid #cfd8e0; border-radius: 10px; background: var(--paper); box-shadow: var(--shadow); }
+    .tag-palette { min-width: 0; padding: 15px; border-right: 1px solid var(--line); background: #f8fafb; }
+    .tag-panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+    .tag-panel-head h3 { margin: 0; font-size: 16px; }
+    .tag-panel-head p { margin: 3px 0 0; color: var(--muted); font-size: 11px; }
+    .tag-panel-badge { padding: 4px 7px; border-radius: 99px; color: var(--teal); background: var(--teal-soft); font-size: 11px; white-space: nowrap; }
+    .tag-input { display: flex; align-items: center; gap: 7px; padding: 8px 9px; border: 1px solid var(--line); border-radius: 6px; background: white; color: var(--muted); }
+    .tag-filter-row { display: flex; align-items: center; gap: 5px; margin: 9px 0; }
+    .mini-btn { padding: 5px 7px; border: 1px solid var(--line); border-radius: 5px; color: #536373; background: white; font-size: 11px; }
+    .mini-btn.active { border-color: var(--teal-line); color: var(--teal); background: var(--teal-soft); font-weight: 700; }
+    .tag-tree { overflow: hidden; border: 1px solid var(--line); border-radius: 7px; background: white; }
+    .tree-group + .tree-group { border-top: 1px solid var(--soft-line); }
+    .tree-group-head { display: flex; align-items: center; gap: 6px; min-height: 35px; padding: 7px 8px; color: var(--ink); font-weight: 700; }
+    .tree-toggle { width: 19px; height: 19px; padding: 0; border: 0; color: var(--muted); background: transparent; }
+    .tree-group-head .nav-count { margin-left: auto; }
+    .tree-control { display: flex; align-items: center; gap: 6px; }
+    .check-square { display: grid; place-items: center; width: 15px; height: 15px; border: 1px solid #aebbc6; border-radius: 3px; color: white; background: white; font-size: 10px; flex: 0 0 auto; }
+    .check-square.checked { border-color: var(--teal); background: var(--teal); }
+    .check-square.mixed { border-color: var(--teal); background: linear-gradient(180deg, var(--teal) 0 42%, white 42% 58%, var(--teal) 58%); }
+    .tree-child { display: flex; align-items: center; gap: 6px; min-height: 31px; padding: 5px 8px 5px 33px; color: #526271; font-size: 12px; }
+    .tree-child.selected { color: var(--teal); background: #f2faf8; }
+    .tree-child .nav-count { margin-left: auto; }
+    .tree-child .descendant { margin-left: 4px; padding: 2px 4px; border-radius: 4px; color: var(--blue); background: var(--blue-soft); font-size: 10px; }
+    .tag-selection { min-width: 0; padding: 15px; }
+    .selection-head { display: flex; align-items: center; gap: 10px; }
+    .selection-head h3 { margin: 0; font-size: 16px; }
+    .selection-head .logic-select { margin-left: 4px; }
+    .selection-head .count { color: var(--teal); font-size: 12px; font-weight: 700; }
+    .logic-note { margin: 4px 0 12px; color: var(--muted); font-size: 11px; }
+    .logic-group { margin: 9px 0; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: #fbfcfd; }
+    .logic-group.exclude { border-color: #ecd0d0; background: #fffafa; }
+    .logic-group-head { display: flex; align-items: center; gap: 7px; margin-bottom: 7px; }
+    .logic-group-head strong { font-size: 12px; }
+    .logic-select { padding: 4px 6px; border: 1px solid var(--line); border-radius: 5px; color: #4e5e6d; background: white; font-size: 11px; }
+    .logic-group-head .remove { margin-left: auto; border: 0; color: var(--red); background: transparent; font-size: 11px; }
+    .logic-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .logic-chip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 6px; border: 1px solid var(--teal-line); border-radius: 5px; color: var(--teal); background: var(--teal-soft); font-size: 11px; }
+    .logic-chip.blue { border-color: #c8d6ef; color: var(--blue); background: var(--blue-soft); }
+    .logic-chip.red { border-color: #ecd0d0; color: var(--red); background: #fff0f0; }
+    .logic-add { padding: 4px 7px; border: 1px dashed #aebbc6; border-radius: 5px; color: var(--muted); background: white; font-size: 11px; }
+    .logic-connector { margin: 2px 0 2px 13px; color: var(--muted); font-size: 10px; font-weight: 700; }
+    .selection-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin: 11px 0; }
+    .option-box { display: flex; align-items: center; gap: 6px; padding: 8px; border: 1px solid var(--line); border-radius: 6px; color: #4d5e6d; background: white; font-size: 11px; }
+    .option-box.checked { border-color: var(--teal-line); color: var(--teal); background: #f4fbf9; }
+    .special-fields { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-top: 11px; }
+    .special-field { padding: 8px; border: 1px solid var(--line); border-radius: 6px; background: white; }
+    .special-field h4 { display: flex; align-items: center; justify-content: space-between; margin: 0 0 5px; font-size: 11px; }
+    .special-field h4 span { color: var(--violet); font-weight: 400; }
+    .special-value { color: #4d5e6d; font-size: 11px; }
+    .result-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; padding: 9px; border: 1px solid #d7e5e2; border-radius: 7px; background: #f4fbf9; }
+    .result-summary strong { display: block; color: var(--teal); font-size: 13px; }
+    .result-summary span { color: var(--muted); font-size: 11px; }
+    .selection-actions { display: flex; justify-content: flex-end; gap: 7px; margin-top: 10px; padding-top: 8px; position: sticky; bottom: 0; background: white; }
+    .tag-mobile-drawer { display: none; }
+    .mobile-wrap { display: grid; grid-template-columns: minmax(270px, 390px) minmax(330px, 1fr); align-items: start; justify-content: center; gap: 22px; padding: 24px; background: #e6ebee; }
+    .phone { overflow: hidden; border: 7px solid #273747; border-radius: 28px; background: white; box-shadow: 0 18px 35px rgba(34,51,71,.2); }
+    .phone-bar { height: 24px; padding: 5px 16px; background: #273747; color: #dfe8ed; font-size: 9px; text-align: right; }
+    .mobile-screen { min-height: 690px; padding: 12px 13px 12px; background: white; }
+    .mobile-head { display: flex; align-items: center; gap: 8px; }
+    .mobile-head .brand { flex: 1; margin: 0; font-size: 17px; }
+    .mobile-head .brand-mark { width: 26px; height: 26px; font-size: 12px; }
+    .mobile-icon { width: 31px; height: 31px; border: 1px solid var(--line); border-radius: 6px; background: white; color: #526271; }
+    .mobile-search { display: flex; gap: 7px; margin-top: 13px; padding: 9px; border: 1px solid var(--line); border-radius: 7px; color: var(--muted); }
+    .mobile-library { display: flex; justify-content: space-between; margin: 11px 0; color: #536373; font-size: 12px; }
+    .mobile-filters { display: flex; gap: 5px; overflow: hidden; padding-bottom: 8px; }
+    .mobile-filters .filter-chip { flex: 0 0 auto; }
+    .mobile-summary { display: flex; justify-content: space-between; align-items: center; padding: 10px; border: 1px solid var(--teal-line); border-radius: 7px; background: #f4fbf9; }
+    .mobile-summary strong { display: block; color: var(--teal); font-size: 15px; }
+    .mobile-summary span { color: var(--muted); font-size: 11px; }
+    .mobile-list { margin-top: 9px; border-top: 1px solid var(--soft-line); }
+    .mobile-file { display: grid; grid-template-columns: 20px 1fr 48px; gap: 7px; align-items: center; min-height: 60px; padding: 8px 2px; border-bottom: 1px solid var(--soft-line); }
+    .mobile-file strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+    .mobile-file small { display: block; overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; font-size: 10px; }
+    .mobile-file .chips { margin-top: 3px; flex-wrap: nowrap; overflow: hidden; }
+    .mobile-file .chip { overflow: hidden; text-overflow: ellipsis; }
+    .mobile-file .date { text-align: right; }
+    .mobile-selection { margin: 10px 0 0; padding: 9px; border: 1px solid #d6e5e2; border-radius: 7px; background: #f4fbf9; }
+    .mobile-selection-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; color: var(--teal); font-size: 12px; font-weight: 700; }
+    .action-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+    .action-grid button { padding: 8px 4px; border: 1px solid var(--line); border-radius: 6px; background: white; color: #445667; font-size: 11px; }
+    .action-grid button.primary { border-color: var(--teal); background: var(--teal); color: white; }
+    .bottom-nav { display: grid; grid-template-columns: repeat(4,1fr); gap: 2px; margin: 13px -13px -12px; padding: 8px 6px 10px; border-top: 1px solid var(--line); background: #fbfcfd; }
+    .bottom-nav div { color: var(--muted); font-size: 10px; text-align: center; }
+    .bottom-nav div.active { color: var(--teal); font-weight: 700; }
+    .mobile-annotation { padding: 4px 0; }
+    .mobile-annotation h3 { margin: 0 0 10px; font-size: 16px; }
+    .mobile-annotation p { margin: 0 0 13px; color: var(--muted); }
+    .step { display: grid; grid-template-columns: 28px 1fr; gap: 9px; margin: 10px 0; }
+    .step-no { display: grid; place-items: center; width: 25px; height: 25px; border-radius: 50%; color: white; background: var(--teal); font-weight: 700; }
+    .step strong { display: block; margin-bottom: 2px; }
+    .step span { color: var(--muted); font-size: 13px; }
+    .flow { display: grid; grid-template-columns: repeat(4,1fr); gap: 0; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+    .flow-step { position: relative; min-height: 130px; padding: 17px 17px 15px; border-right: 1px solid var(--line); }
+    .flow-step:last-child { border-right: 0; }
+    .flow-step:not(:last-child)::after { content: "→"; position: absolute; right: -10px; top: 48px; z-index: 1; width: 19px; height: 19px; border: 1px solid var(--line); border-radius: 50%; color: var(--teal); background: white; font-size: 12px; text-align: center; line-height: 17px; }
+    .flow-step h3 { margin: 4px 0; font-size: 14px; }
+    .flow-step p { margin: 0; color: var(--muted); font-size: 12px; }
+    .implementation { display: grid; grid-template-columns: 1.15fr .85fr; gap: 14px; }
+    .plan-box { padding: 16px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); }
+    .plan-box h3 { margin: 0 0 9px; font-size: 15px; }
+    .plan-box ul { margin: 0; padding-left: 20px; color: #465666; }
+    .plan-box li { margin: 6px 0; }
+    .plan-box li::marker { color: var(--teal); }
+    .decision { padding: 16px; border: 1px solid #e7d5b9; border-radius: var(--radius); background: #fffaf1; }
+    .decision h3 { margin: 0 0 8px; color: var(--amber); font-size: 15px; }
+    .decision p { margin: 0; color: #72532b; }
+    .footnote { margin-top: 14px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 1100px) {
+      .desktop-shell { grid-template-columns: 205px minmax(500px, 1fr); }
+      .detail-panel { display: none; }
+      .principles { grid-template-columns: repeat(2, 1fr); }
+      .tag-workbench { grid-template-columns: 1fr; }
+      .tag-palette { border-right: 0; border-bottom: 1px solid var(--line); }
+    }
+    @media (max-width: 760px) {
+      .board { padding: 20px 14px 34px; }
+      .board-head { display: block; }
+      .tabs { margin-top: 14px; width: max-content; }
+      .principles, .flow, .implementation { grid-template-columns: 1fr; }
+      .flow-step { border-right: 0; border-bottom: 1px solid var(--line); }
+      .flow-step:last-child { border-bottom: 0; }
+      .flow-step:not(:last-child)::after { content: "↓"; top: auto; right: calc(50% - 10px); bottom: -10px; line-height: 17px; }
+      .mobile-wrap { grid-template-columns: 1fr; padding: 14px; }
+      .phone { max-width: 390px; margin: auto; }
+      .mobile-annotation { max-width: 390px; margin: auto; }
+      .desktop-shell { grid-template-columns: 1fr; }
+      .rail { display: none; }
+      .list-head { display: none; }
+      .file-row { grid-template-columns: 24px minmax(170px,1fr) 80px; }
+      .file-row > .chips, .file-row > .kind { display: none; }
+      .scope-bar { flex-wrap: wrap; }
+      .scope-hint { width: 100%; margin-left: 0; }
+      .tag-workbench { display: block; }
+      .tag-palette { display: block; border-right: 0; border-bottom: 1px solid var(--line); }
+      .tag-selection { padding: 12px; }
+      .tag-mobile-drawer { display: block; margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px 10px 0 0; background: white; box-shadow: 0 -9px 26px rgba(34,51,71,.12); }
+      .tag-mobile-drawer .selection-head { margin-bottom: 8px; }
+      .tag-mobile-drawer .logic-group { margin: 7px 0; }
+    }
+  </style>
+</head>
+<body>
+  <main class="board">
+    <header class="board-head">
+      <div>
+        <div class="eyebrow">Qianyu · UI redesign wireframe</div>
+        <h1>先确定范围，再执行整理</h1>
+        <p class="lead">把贴标、AI 推荐、目录规则和同步状态从分散菜单收拢成一条可理解的工作流。草图展示目标结构，不代表最终视觉稿。</p>
+      </div>
+      <div class="tabs" role="tablist" aria-label="平台草图">
+        <button class="tab active" data-view="desktop" role="tab" aria-selected="true">桌面端</button>
+        <button class="tab" data-view="mobile" role="tab" aria-selected="false">安卓端</button>
+      </div>
+    </header>
+
+    <section>
+      <div class="section-label">共同原则 <small>两端共享同一套概念</small></div>
+      <div class="principles">
+        <div class="principle"><span class="number">01</span><strong>范围先于动作</strong><p>当前结果、当前目录、整个资料库明确分开，避免误把一页文件当成整库。</p></div>
+        <div class="principle"><span class="number">02</span><strong>动作分成四类</strong><p>贴已有标签、AI 建议、建立规则、同步与导出分别进入自己的入口。</p></div>
+        <div class="principle"><span class="number">03</span><strong>结果先预览</strong><p>批量操作先显示数量、依据和冲突，确认后才写入 .qianyu 或云端原生标签。</p></div>
+        <div class="principle"><span class="number">04</span><strong>后台任务可追踪</strong><p>扫描、AI、同步和索引都在任务中心显示状态，不阻塞当前资料库浏览。</p></div>
+      </div>
+    </section>
+
+    <section class="view active" id="desktop-view">
+      <div class="section-label">桌面端主界面 <small>三栏保持密集工作效率，顶部统一范围和动作</small></div>
+      <div class="artboard">
+        <div class="artboard-caption"><span>主窗口 · 已选择 3 个文件的状态</span><span class="caption-tag">草图 A</span></div>
+        <div class="desktop-shell">
+          <aside class="rail">
+            <div class="brand"><span class="brand-mark">签</span><span>签屿</span></div>
+            <button class="library-select"><span>工作 / 工作</span><span>⌄</span></button>
+            <div class="nav-block">
+              <div class="nav-title">浏览</div>
+              <div class="nav-item current"><span>全部文件</span><span class="nav-count">2,140</span></div>
+              <div class="nav-item"><span>未贴标签</span><span class="nav-count">326</span></div>
+              <div class="nav-item"><span>最近处理</span><span class="nav-count">48</span></div>
+              <div class="nav-item"><span>智能筛选</span><span class="nav-count">6</span></div>
+            </div>
+            <div class="nav-block">
+              <div class="nav-title">标签</div>
+              <div class="tag-search"><span>⌕</span><span>查找标签</span></div>
+              <div class="tag-row"><span class="tag-dot"></span><span>项目资金</span><span class="nav-count">998</span></div>
+              <div class="tag-row"><span class="tag-dot blue"></span><span>可研</span><span class="nav-count">107</span></div>
+              <div class="tag-row"><span class="tag-dot amber"></span><span>定稿</span><span class="nav-count">119</span></div>
+              <div class="tag-row"><span class="tag-dot violet"></span><span>时间 / 2025</span><span class="nav-count">936</span></div>
+            </div>
+            <button class="btn soft" style="width:100%">＋ 新建标签</button>
+          </aside>
+          <section class="main-panel">
+            <div class="topline">
+              <div class="searchbox"><span>⌕</span><span>搜索文件、路径、标签和备注</span></div>
+              <button class="top-icon" title="刷新资料库">↻</button>
+              <button class="top-icon" title="更多资料库操作">⋯</button>
+            </div>
+            <div class="summary">
+              <div><h2>全部文件</h2><p>工作 / 工作 · 2,140 份文件 · 最近扫描 2 分钟前</p></div>
+              <div class="summary-actions"><button class="btn">显示列</button><button class="btn">排序</button></div>
+            </div>
+            <div class="scope-bar">
+              <span class="scope-label">整理范围</span>
+              <div class="segmented"><button class="segment active">当前结果</button><button class="segment">当前目录</button><button class="segment">整个资料库</button></div>
+              <span class="scope-hint">当前结果包含筛选条件</span>
+            </div>
+            <div class="filterbar">
+              <span class="filter-chip active">全部</span><span class="filter-chip">未贴标签</span><span class="filter-chip">有备注</span><span class="filter-chip active">标签条件：3 组</span><span class="filter-chip active">时间：2025</span><span class="filter-spacer"></span><span class="filter-chip">清除条件</span>
+            </div>
+            <div class="list-head"><span></span><span>文件</span><span>标签</span><span>修改日期</span><span>类型</span></div>
+            <div class="file-row selected"><span class="checkbox checked">✓</span><div class="file-name"><strong>2025年中央预算内投资项目申报材料.docx</strong><span class="file-path">专项债 / 2025 / 申报</span></div><div class="chips"><span class="chip">项目资金</span><span class="chip blue">申报</span></div><span class="date">2025-12-03</span><span class="kind">文档</span></div>
+            <div class="file-row selected"><span class="checkbox checked">✓</span><div class="file-name"><strong>项目初步设计审查意见（定稿）.pdf</strong><span class="file-path">项目 A / 设计 / 批复</span></div><div class="chips"><span class="chip blue">初步设计</span><span class="chip amber">定稿</span></div><span class="date">2025-11-28</span><span class="kind">PDF</span></div>
+            <div class="file-row selected"><span class="checkbox checked">✓</span><div class="file-name"><strong>工作台账-第03期.xlsx</strong><span class="file-path">工作 / 台账 / 月度</span></div><div class="chips"><span class="chip">台账</span><span class="chip blue">2025-11</span></div><span class="date">2025-11-20</span><span class="kind">表格</span></div>
+            <div class="file-row"><span class="checkbox"></span><div class="file-name"><strong>关于下达专项资金的通知.doc</strong><span class="file-path">通知 / 资金 / 已归档</span></div><div class="chips"><span class="chip">专项债</span></div><span class="date">2025-10-09</span><span class="kind">文档</span></div>
+            <div class="file-row"><span class="checkbox"></span><div class="file-name"><strong>项目建议书（送审稿）.docx</strong><span class="file-path">项目 B / 前期 / 送审</span></div><div class="chips"><span class="chip blue">项目建议书</span><span class="chip amber">送审稿</span></div><span class="date">2025-09-26</span><span class="kind">文档</span></div>
+            <div class="selected-bar"><strong>已选 3 项</strong><button class="btn primary">▣ 批量整理</button><button class="btn">AI 推荐</button><button class="btn">贴已有标签</button><button class="btn">更多</button><span class="spacer"></span><button class="btn">清除选择</button></div>
+          </section>
+          <aside class="detail-panel">
+            <div class="detail-head"><strong>文件详情</strong><button class="top-icon" title="收起详情">×</button></div>
+            <div class="preview">文档预览区域</div>
+            <h3 class="detail-name">2025年中央预算内投资项目申报材料.docx</h3>
+            <div class="detail-path">专项债 / 2025 / 申报</div>
+            <div class="detail-section"><h3>标签 <span style="color:var(--muted);font-weight:400">可直接增删</span></h3><div class="tag-editor"><span class="chip">项目资金 ×</span><span class="chip blue">申报 ×</span><span class="add">＋</span></div></div>
+            <div class="detail-section"><h3>时间字段</h3><div class="tag-editor"><span class="chip violet" style="color:var(--violet);background:var(--violet-soft)">2025-12-03</span><span class="chip violet" style="color:var(--violet);background:var(--violet-soft)">精确日</span></div></div>
+            <div class="detail-section"><h3>备注</h3><div class="note-box">项目申报材料，等待部门汇总。</div></div>
+            <div class="menu-card"><h3>「⋯」资料库操作分组</h3><div class="menu-line group"><span>批量整理</span><span>›</span></div><div class="menu-line"><span>AI 目录推荐与复核</span><span>›</span></div><div class="menu-line"><span>目录规则与继承</span><span>›</span></div><div class="menu-line group"><span>同步、备份与导出</span><span>›</span></div><div class="menu-line"><span>关于签屿</span><span>›</span></div></div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-label">标签选择工作台 <small>把层级、组合关系和命中数量放在一个可理解的面板里</small></div>
+      <div class="tag-workbench">
+        <div class="tag-palette">
+          <div class="tag-panel-head"><div><h3>选择标签</h3><p>点击标签加入条件，点击父级可包含全部子标签</p></div><span class="tag-panel-badge">已选 4 个</span></div>
+          <div class="tag-input"><span>⌕</span><span>搜索标签或别名</span><span style="margin-left:auto;color:var(--muted)">⌘K</span></div>
+          <div class="tag-filter-row"><button class="mini-btn active">全部标签</button><button class="mini-btn">常用</button><button class="mini-btn">最近使用</button><span style="flex:1"></span><button class="mini-btn">展开全部</button></div>
+          <div class="tag-tree">
+            <div class="tree-group">
+              <div class="tree-group-head"><button class="tree-toggle">⌄</button><span class="tree-control"><span class="check-square checked">✓</span><span>项目资金</span></span><span class="nav-count">998</span></div>
+              <div class="tree-child selected"><span class="check-square checked">✓</span><span>中央预算内</span><span class="nav-count">422</span><span class="descendant">已选</span></div>
+              <div class="tree-child"><span class="check-square"></span><span>专项债</span><span class="nav-count">361</span></div>
+              <div class="tree-child"><span class="check-square"></span><span>两重</span><span class="nav-count">215</span></div>
+            </div>
+            <div class="tree-group">
+              <div class="tree-group-head"><button class="tree-toggle">⌄</button><span class="tree-control"><span class="check-square mixed"></span><span>项目阶段</span></span><span class="nav-count">107</span></div>
+              <div class="tree-child selected"><span class="check-square checked">✓</span><span>可研</span><span class="nav-count">44</span></div>
+              <div class="tree-child selected"><span class="check-square checked">✓</span><span>初步设计</span><span class="nav-count">38</span></div>
+              <div class="tree-child"><span class="check-square"></span><span>项目建议书</span><span class="nav-count">25</span></div>
+            </div>
+            <div class="tree-group">
+              <div class="tree-group-head"><button class="tree-toggle">›</button><span class="tree-control"><span class="check-square"></span><span>材料文种</span></span><span class="nav-count">492</span></div>
+            </div>
+            <div class="tree-group">
+              <div class="tree-group-head"><button class="tree-toggle">›</button><span class="tree-control"><span class="check-square"></span><span>稿件状态</span></span><span class="nav-count">119</span></div>
+            </div>
+          </div>
+        </div>
+        <div class="tag-selection">
+          <div class="selection-head"><h3>筛选条件</h3><select class="logic-select"><option>组之间：全部（且）</option><option>组之间：任一（或）</option></select><span style="flex:1"></span><span class="count">命中约 238 份文件</span></div>
+          <p class="logic-note">每一组可以选择“全部、任一或排除”，组与组之间也可以选择“且”或“或”。</p>
+          <div class="logic-group">
+            <div class="logic-group-head"><strong>组 1</strong><select class="logic-select"><option>组内全部（且）</option></select><span style="color:var(--muted);font-size:11px">满足所有标签</span><button class="remove">移除</button></div>
+            <div class="logic-tags"><span class="logic-chip">项目资金 ×</span><span class="logic-chip">中央预算内 ×</span><button class="logic-add">＋ 添加标签</button></div>
+          </div>
+          <div class="logic-connector">且　↓　组 2</div>
+          <div class="logic-group">
+            <div class="logic-group-head"><strong>组 2</strong><select class="logic-select"><option>组内任一（或）</option></select><span style="color:var(--muted);font-size:11px">命中其中一个</span><button class="remove">移除</button></div>
+            <div class="logic-tags"><span class="logic-chip blue">可研 ×</span><span class="logic-chip blue">初步设计 ×</span><button class="logic-add">＋ 添加标签</button></div>
+          </div>
+          <div class="logic-connector">且　↓　排除条件</div>
+          <div class="logic-group exclude">
+            <div class="logic-group-head"><strong>排除</strong><select class="logic-select"><option>组内任一（或）</option></select><span style="color:var(--muted);font-size:11px">不包含这些标签</span><button class="remove">移除</button></div>
+            <div class="logic-tags"><span class="logic-chip red">草稿 ×</span><button class="logic-add">＋ 添加标签</button></div>
+          </div>
+          <div class="selection-options"><div class="option-box checked"><span class="check-square checked">✓</span><span>包含父级的全部子标签</span></div><div class="option-box"><span class="check-square"></span><span>只显示直接贴标</span></div></div>
+          <div class="special-fields"><div class="special-field"><h4><span>时间字段</span><span>已启用</span></h4><div class="special-value">2025-01-01 至 2025-12-31　含跨月</div></div><div class="special-field"><h4><span>数字字段</span><span>未启用</span></h4><div class="special-value">序号等于 / 大于 / 范围</div></div></div>
+          <div class="result-summary"><div><strong>238 份文件符合条件</strong><span>包含 3 个目录 · 时间字段参与筛选</span></div><button class="btn soft">预览文件</button></div>
+          <div class="selection-actions"><button class="btn">清空条件</button><button class="btn primary">应用筛选</button></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="view" id="mobile-view">
+      <div class="section-label">安卓端主界面 <small>单手操作，复杂动作进入选择后的底部面板</small></div>
+      <div class="artboard">
+        <div class="artboard-caption"><span>资料库首页 · 选择文件后的操作状态</span><span class="caption-tag">草图 B</span></div>
+        <div class="mobile-wrap">
+          <div class="phone">
+            <div class="phone-bar">09:41　▮▮▮　▰</div>
+            <div class="mobile-screen">
+              <div class="mobile-head"><div class="brand"><span class="brand-mark">签</span><span>签屿</span></div><button class="mobile-icon" title="添加文件或目录">＋</button><button class="mobile-icon" title="资料库菜单">⋯</button></div>
+              <div class="mobile-search"><span>⌕</span><span>搜索文件、标签和备注</span></div>
+              <div class="mobile-library"><span>工作 / 工作</span><span>按目录　⌄</span></div>
+              <div class="mobile-filters"><span class="filter-chip active">全部 2,140</span><span class="filter-chip">未贴标 326</span><span class="filter-chip">星标</span><span class="filter-chip">时间</span></div>
+              <div class="mobile-summary"><div><strong>已选 6 项</strong><span>当前筛选结果 · 2,140 份文件</span></div><button class="btn primary">整理</button></div>
+              <div class="mobile-list">
+                <div class="mobile-file"><span class="checkbox checked">✓</span><div><strong>2025年中央预算内投资项目…</strong><small>专项债 / 2025 / 申报</small><div class="chips"><span class="chip">项目资金</span><span class="chip blue">申报</span></div></div><span class="date">12-03</span></div>
+                <div class="mobile-file"><span class="checkbox checked">✓</span><div><strong>项目初步设计审查意见（定稿）</strong><small>项目 A / 设计 / 批复</small><div class="chips"><span class="chip blue">初步设计</span><span class="chip amber">定稿</span></div></div><span class="date">11-28</span></div>
+                <div class="mobile-file"><span class="checkbox checked">✓</span><div><strong>工作台账-第03期.xlsx</strong><small>工作 / 台账 / 月度</small><div class="chips"><span class="chip">台账</span></div></div><span class="date">11-20</span></div>
+                <div class="mobile-file"><span class="checkbox"></span><div><strong>关于下达专项资金的通知.doc</strong><small>通知 / 资金 / 已归档</small><div class="chips"><span class="chip">专项债</span></div></div><span class="date">10-09</span></div>
+              </div>
+              <div class="mobile-selection"><div class="mobile-selection-head"><span>批量整理</span><span>6 项　×</span></div><div class="action-grid"><button class="primary">▣ 贴已有标签</button><button>✦ AI 推荐标签</button><button>☷ 建立文件名规则</button><button>↗ 查看预览与冲突</button></div></div>
+              <div class="bottom-nav"><div class="active">文件</div><div>标签</div><div>任务</div><div>设置</div></div>
+            </div>
+          </div>
+          <div class="mobile-annotation">
+            <h3>手机端的操作层级</h3>
+            <p>主屏只保留浏览和选择。用户选中范围后才出现「整理」面板，AI 不再藏在单个文件右键里。</p>
+            <div class="step"><span class="step-no">1</span><div><strong>先选范围</strong><span>当前页、当前目录或整个资料库。整库操作显示明确的数量和后台任务提示。</span></div></div>
+            <div class="step"><span class="step-no">2</span><div><strong>再选动作</strong><span>贴已有标签和 AI 推荐并列，规则生成单独列出，避免「推荐」和「执行」混淆。</span></div></div>
+            <div class="step"><span class="step-no">3</span><div><strong>预览后确认</strong><span>显示命中依据、跳过原因、待确认项。确认按钮写明会写入本地 .qianyu 或云端标签。</span></div></div>
+            <div class="step"><span class="step-no">4</span><div><strong>后台可回看</strong><span>扫描、AI 和同步放进「任务」，离开页面后仍能继续，完成后可查看报告或撤销。</span></div></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-label">核心流程 <small>批量整理和单文件处理共用同一套确认逻辑</small></div>
+      <div class="flow">
+        <div class="flow-step"><span class="number">STEP 1</span><h3>选择范围</h3><p>当前结果、当前目录、整库。显示文件数量和是否包含子目录。</p></div>
+        <div class="flow-step"><span class="number">STEP 2</span><h3>选择整理方式</h3><p>已有标签、AI 建议、文件名规则、时间和数字字段。</p></div>
+        <div class="flow-step"><span class="number">STEP 3</span><h3>审阅结果</h3><p>按文件查看标签、依据、冲突和跳过原因，可批量取消。</p></div>
+        <div class="flow-step"><span class="number">STEP 4</span><h3>确认写入</h3><p>明确写入位置。完成后保留任务报告，并提供撤销和重试。</p></div>
+      </div>
+    </section>
+
+    <section>
+      <div class="section-label">落地顺序 <small>保持轻量，先解决操作理解成本</small></div>
+      <div class="implementation">
+        <div class="plan-box"><h3>第一阶段 · 主界面和批量整理</h3><ul><li>统一桌面端和安卓端的「范围」概念。</li><li>把「AI 推荐」从单文件右键提升为选择后的标准动作。</li><li>新增批量整理预览，显示文件数、标签数、依据和冲突。</li><li>任务中心复用现有后台扫描机制，避免重复扫描。</li></ul></div>
+        <div class="decision"><h3>当前落地范围</h3><p>桌面端使用侧栏和「…」菜单，安卓端把整理操作放入选择后的底部面板。更新、同步和模型设置继续保持在菜单或设置区域。</p></div>
+      </div>
+      <p class="footnote">草图文件可直接打开查看：design/ui-redesign-wireframe.html。草图本身不会修改资料库数据，实际界面按此结构实现。</p>
+    </section>
+  </main>
+  <script>
+    document.querySelectorAll('.tab').forEach((tab) => {
+      tab.addEventListener('click', () => {
+        document.querySelectorAll('.tab').forEach((item) => {
+          item.classList.toggle('active', item === tab);
+          item.setAttribute('aria-selected', item === tab ? 'true' : 'false');
+        });
+        document.querySelectorAll('.view').forEach((view) => view.classList.toggle('active', view.id === `${tab.dataset.view}-view`));
+      });
+    });
+    const updateTagCount = () => {
+      const count = document.querySelectorAll('.tree-child.selected').length;
+      const badge = document.querySelector('.tag-panel-badge');
+      if (badge) badge.textContent = `已选 ${count} 个`;
+    };
+    const toggleTagRow = (row, selected) => {
+      row.classList.toggle('selected', selected);
+      const box = row.querySelector('.check-square');
+      if (!box) return;
+      box.classList.toggle('checked', selected);
+      box.textContent = selected ? '✓' : '';
+    };
+    document.querySelectorAll('.tree-child').forEach((row) => {
+      row.addEventListener('click', () => {
+        toggleTagRow(row, !row.classList.contains('selected'));
+        updateTagCount();
+      });
+    });
+    document.querySelectorAll('.tree-group-head').forEach((head) => {
+      head.addEventListener('click', (event) => {
+        if (event.target.closest('.tree-toggle')) return;
+        const rows = [...head.parentElement.querySelectorAll('.tree-child')];
+        if (!rows.length) return;
+        const selected = rows.some((row) => !row.classList.contains('selected'));
+        rows.forEach((row) => toggleTagRow(row, selected));
+        updateTagCount();
+      });
+    });
+    document.querySelectorAll('.segmented').forEach((group) => {
+      group.querySelectorAll('.segment').forEach((segment) => {
+        segment.addEventListener('click', () => {
+          group.querySelectorAll('.segment').forEach((item) => item.classList.toggle('active', item === segment));
+        });
+      });
+    });
+  </script>
+</body>
+</html>

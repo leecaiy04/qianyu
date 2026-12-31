@@ -19,7 +19,7 @@ from library import inline_tags, related_tags, date_span, time_field, numeric_fi
 from jobs import Channel
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review, request_tags
 from review import rule_counts, rule_removals, rule_review
-from review_ui import ReviewDialog, ReviewOptions, RuleManager
+from review_ui import ReviewDialog, ReviewOptions, RuleManager, TagPicker
 from cloud import checkpoint, recover, recovery_files
 from sync_ui import Sync
 from documents import (IMAGES, available_path, clear_documents, duplicates, extract, index_documents,
@@ -316,8 +316,12 @@ class Window(Ui.QMainWindow):
         self.title = label(VIEWS[0], 18, bold=True)
         self.count = label('', 13, MUTED)
         self.star = button('star','切换星标', self.toggle_star)
-        self.assign = button('tags','批量管理标签', self.batch, '贴标签', True)
+        self.assign = button('tags','批量整理文件', self.batch, '批量整理', True)
         layout.addLayout(line(self.title, self.count, None, self.star, self.assign))
+        self.scope = Ui.QComboBox()
+        self.scope.addItems(['选中文件 · 0','当前结果 · 0','整个资料库 · 0'])
+        self.scope.setToolTip('先选择范围，再进行批量贴标或 AI 推荐')
+        layout.addLayout(line(label('整理范围', 12, MUTED, True), self.scope, None))
         self.kind, self.days, self.sort = Ui.QComboBox(), Ui.QComboBox(), Ui.QComboBox()
         self.kind.addItems(['全部类型', *TYPES, '其他'])
         self.days.addItems(['修改时间', '近 7 天', '近 30 天', '近 1 年'])
@@ -1055,6 +1059,8 @@ class Window(Ui.QMainWindow):
         self.start.setVisible(not self.library)
         self.title.setText('重复文件' if self.only_ids is not None else VIEWS[self.view])
         self.count.setText('%d 项' % len(rows))
+        self.scope.setItemText(1, '当前结果 · %d' % len(rows))
+        self.scope.setItemText(2, '整个资料库 · %d' % len(self.rows))
         names = '  ·  '.join(self.tags[key]['name'] for key in sorted(self.filters))
         if self.tag_expression:
             names = ('高级标签筛选（%s组）' %
@@ -1111,7 +1117,8 @@ class Window(Ui.QMainWindow):
             self.pdf = None
         self.note_row = None
         chosen = self.selected()
-        self.assign.setEnabled(bool(chosen))
+        self.scope.setItemText(0, '选中文件 · %d' % len(chosen))
+        self.assign.setEnabled(bool(self.library and (chosen or self.model.rows)))
         self.star.setEnabled(bool(chosen))
         filled = bool(chosen) and all(row['starred'] for row in chosen)
         self.star.setIcon(icon('star', '#df9418' if filled else MUTED, filled))
@@ -1503,60 +1510,60 @@ class Window(Ui.QMainWindow):
         if self.confirm('删除标签「%s」及相关规则和已保存的筛选？原文件不会被删除。' % self.tags[key]['name']):
             self.metadata('删除标签',lambda library:library.delete_tag(key))
 
-    def batch(self):
-        rows = self.selected()
-        if not rows:
-            return
-        dialog = Ui.QDialog(self)
-        dialog.setWindowTitle('管理标签 · %d 个文件' % len(rows))
-        dialog.resize(390, 475)
-        layout = Ui.QVBoxLayout(dialog)
-        search = Ui.QLineEdit()
-        search.setPlaceholderText('查找标签')
-        search.setClearButtonEnabled(True)
-        choices = Ui.QListWidget()
-        choices.setSelectionMode(Ui.QAbstractItemView.NoSelection)
-        layout.addWidget(search)
-        layout.addWidget(choices)
-        original = {}
-        totals = Counter(key for row in rows for key in row['direct'])
+    def action_rows(self):
+        scope = self.scope.currentIndex()
+        if scope == 0:
+            return self.selected()
+        if scope == 1:
+            return list(self.model.rows)
+        return list(self.rows)
 
-        def add_item(key, checked=False):
-            tag = self.tags[key]
-            title = (tag['category'] + ' / ' if tag['category'] else '') + tag['name']
-            count = totals[key]
-            state = Qt.Checked if count == len(rows) else (Qt.PartiallyChecked if count else Qt.Unchecked)
-            item = Ui.QListWidgetItem(icon('tag', COLORS[tag['color']]), title)
-            item.setData(Qt.UserRole, key)
-            item.setCheckState(Qt.Checked if checked else state)
-            original[key] = state
-            choices.addItem(item)
+    def batch(self):
+        rows = self.action_rows()
+        if not rows:
+            self.statusBar().showMessage('请先选择文件范围', 3500)
+            return
+        scope_title = self.scope.currentText().split(' · ')[0]
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('批量整理 · %d 个文件' % len(rows))
+        dialog.resize(520, 620)
+        layout = Ui.QVBoxLayout(dialog)
+        layout.addWidget(label('%s · 标签改动只会在确认后写入' % scope_title, 12, MUTED))
+        search = Ui.QLineEdit()
+        search.setPlaceholderText('搜索标签、分组或别名')
+        search.setClearButtonEnabled(True)
+        layout.addWidget(search)
+        totals = Counter(key for row in rows for key in row['direct'])
+        original = {key: (Qt.Checked if totals[key] == len(rows) else
+                          Qt.PartiallyChecked if totals[key] else Qt.Unchecked)
+                     for key in self.tags}
+        picker = TagPicker(self.tags, original, totals, len(rows), dialog)
+        search.textChanged.connect(picker.filter)
+        layout.addWidget(picker, 1)
+        hint = label('父级勾选会包含所有子标签。部分文件已有标签时会显示为半选。', 11, MUTED)
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
 
         def create():
-            key = self.edit_tag()
-            if key:
-                search.clear()
-                add_item(key, True)
-                choices.scrollToBottom()
+            if self.edit_tag():
+                dialog.done(3)
 
-        def narrow(text):
-            for number in range(choices.count()):
-                item = choices.item(number)
-                item.setHidden(text.casefold() not in item.text().casefold())
-
-        for key in self.tags:
-            add_item(key)
-        search.textChanged.connect(narrow)
         layout.addLayout(line(button('plus','新建标签',create,'新建'),None,
-                              button('x','取消',dialog.reject,'取消'),button('check','应用',dialog.accept,'应用',True)))
-        if dialog.exec_():
+                              button('x','取消',dialog.reject,'取消'),
+                              button('check','应用标签改动',dialog.accept,'应用',True)))
+        result = dialog.exec_()
+        if result == 1:
             add, remove = [], []
-            for number in range(choices.count()):
-                item = choices.item(number)
-                key = item.data(Qt.UserRole)
-                if item.checkState() != original[key]:
-                    (add if item.checkState() == Qt.Checked else remove).append(key)
+            for key, state in picker.states().items():
+                if state == Qt.Checked and original[key] != Qt.Checked:
+                    add.append(key)
+                elif state == Qt.Unchecked and original[key] != Qt.Unchecked:
+                    remove.append(key)
             self.update_files(rows,add,remove)
+        elif result == 3:
+            dialog.deleteLater()
+            self.batch()
+            return
         dialog.deleteLater()
 
     def set_fulltext(self, enabled):
@@ -1803,6 +1810,29 @@ class Window(Ui.QMainWindow):
         rows, tags = self.rows, self.tags
         self.run_tool('核对目录计划', lambda stop: plan_review(rows, tags, load_plan(filename), stop),
                       self.review_batch)
+
+    def task_center(self):
+        dialog = Ui.QDialog(self)
+        dialog.setWindowTitle('后台任务与状态')
+        layout = Ui.QVBoxLayout(dialog)
+        states = [
+            ('资料库扫描', bool(self.worker)),
+            ('文件筛选', bool(self.query_job.current)),
+            ('正文或图片索引', bool(self.tool_job.current)),
+            ('AI 推荐', self.ai_stop is not None),
+            ('版本更新', bool(self.updates.current)),
+        ]
+        for title, active in states:
+            layout.addWidget(label('%s　%s' % (title, '进行中' if active else '空闲'), 13,
+                                   ACCENT if active else MUTED, active))
+        close = Ui.QDialogButtonBox(Ui.QDialogButtonBox.Close)
+        close.rejected.connect(dialog.reject)
+        if self.tool_job.current or self.ai_stop is not None:
+            stop = close.addButton('停止后台任务', Ui.QDialogButtonBox.ActionRole)
+            stop.clicked.connect(self.stop_tool)
+        layout.addWidget(close)
+        dialog.exec_()
+        dialog.deleteLater()
 
     def ai_recommend(self):
         self.batch_suggest(remote=True)
@@ -2387,6 +2417,7 @@ class Window(Ui.QMainWindow):
         grid.toggled.connect(self.listing.grid)
         idle = not self.worker and not self.tool_job.current
         menu.addAction(icon('refresh-cw'),'刷新子目录…', self.refresh_folder).setEnabled(idle)
+        menu.addAction('后台任务与状态…', self.task_center)
         self.recommend_actions(menu)
         menu.addAction('文件名规则…',self.manage_rules).setEnabled(idle and bool(self.tags))
         menu.addAction('预览 Codex 目录计划…', self.import_plan).setEnabled(idle)

@@ -60,6 +60,26 @@ class Desktop(unittest.TestCase):
         self.assertFalse(dialog.topics.count())
         dialog.close()
 
+    def test_scope_and_hierarchical_tag_picker(self):
+        from PyQt5.QtCore import Qt
+        from review_ui import TagPicker
+        self.assertEqual([self.window.scope.itemText(i).split(' · ')[0] for i in range(self.window.scope.count())],
+                         ['选中文件', '当前结果', '整个资料库'])
+        tags = {
+            1: dict(name='可研', category='项目阶段', aliases='', color='blue'),
+            2: dict(name='初步设计', category='项目阶段', aliases='', color='green'),
+            3: dict(name='专项债', category='项目资金', aliases='', color='orange'),
+        }
+        picker = TagPicker(tags, {1: Qt.Unchecked, 2: Qt.PartiallyChecked, 3: Qt.Unchecked},
+                           {1: 0, 2: 1, 3: 0}, 2, self.window)
+        self.addCleanup(picker.deleteLater)
+        group = next(picker.topLevelItem(i) for i in range(picker.topLevelItemCount())
+                     if picker.topLevelItem(i).text(0) == '项目阶段')
+        group.setCheckState(0, Qt.Checked)
+        self.app.processEvents()
+        self.assertEqual(picker.states()[1], Qt.Checked)
+        self.assertEqual(picker.states()[2], Qt.Checked)
+
     def test_about_is_manual_and_works_without_library(self):
         from PyQt5 import QtWidgets as Ui
         from update_ui import AboutDialog

@@ -42,6 +42,9 @@ class MainActivity : Activity() {
     private val labels get()=catalog.keys
     private var destination: String? = null
     private var items = listOf<Entry>()
+    private var selectionMode=false
+    private var previousBeforeSelection=false
+    private var nextBeforeSelection=false
     private lateinit var list: ListView
     private lateinit var status: TextView
     private lateinit var search: SearchView
@@ -51,6 +54,8 @@ class MainActivity : Activity() {
     private lateinit var previous: ImageButton
     private lateinit var next: ImageButton
     private lateinit var progress: ProgressBar
+    private lateinit var selectionPanel: HorizontalScrollView
+    private lateinit var selectionCount: TextView
     private val reload = Runnable { page=0; refresh() }
     private fun dp(size: Int) = (resources.displayMetrics.density * size).toInt()
     private fun row() = LinearLayout(this).apply { gravity=Gravity.CENTER_VERTICAL }
@@ -187,9 +192,13 @@ class MainActivity : Activity() {
             override fun getCount()=items.size
             override fun getItem(position: Int)=items[position]
             override fun getItemId(position: Int)=position.toLong()
+            override fun getViewTypeCount()=2
+            override fun getItemViewType(position: Int)=if (selectionMode) 1 else 0
             override fun getView(position: Int, recycled: View?, parent: ViewGroup): View {
                 val entry=getItem(position)
-                val view=recycled ?: layoutInflater.inflate(android.R.layout.simple_list_item_2,parent,false)
+                val layoutId=if (selectionMode) android.R.layout.simple_list_item_multiple_choice
+                    else android.R.layout.simple_list_item_2
+                val view=recycled ?: layoutInflater.inflate(layoutId,parent,false)
                 view.findViewById<TextView>(android.R.id.text1).apply {
                     text=(if (entry.star) "★  " else "") + entry.title
                     textSize=16f; maxLines=2
@@ -211,13 +220,65 @@ class MainActivity : Activity() {
             }
         }
         list.setOnItemLongClickListener { _,_,index,_ ->
-            if (!busy && !scanning) batchPicker(index)
+            if (!busy && !scanning) {
+                if (!selectionMode) {
+                    selectionMode=true
+                    previousBeforeSelection=previous.isEnabled
+                    nextBeforeSelection=next.isEnabled
+                    previous.isEnabled=false
+                    next.isEnabled=false
+                    list.choiceMode=ListView.CHOICE_MODE_MULTIPLE
+                    (list.adapter as BaseAdapter).notifyDataSetChanged()
+                    list.setItemChecked(index,true)
+                    updateSelectionPanel()
+                }
+            }
             true
         }
         list.setOnItemClickListener { _,_,index,_ ->
-            if (scanning) message("扫描完成后可编辑") else if (!busy) edit(items[index])
+            if (selectionMode) updateSelectionPanel()
+            else if (scanning) message("扫描完成后可编辑") else if (!busy) edit(items[index])
         }
         layout.addView(body,LinearLayout.LayoutParams(-1,0,1f))
+        selectionPanel=HorizontalScrollView(this).apply {
+            visibility=View.GONE
+            isHorizontalScrollBarEnabled=false
+            addView(row().apply {
+                setPadding(0,dp(4),0,dp(4))
+                selectionCount=TextView(this@MainActivity).apply {
+                    textSize=13f
+                    setTextColor(0xff007d70.toInt())
+                    gravity=Gravity.CENTER_VERTICAL
+                    setPadding(dp(8),0,dp(8),0)
+                }
+                addView(selectionCount)
+                addView(Button(this@MainActivity).apply {
+                    text="整理"
+                    setOnClickListener { batchTag(selectedEntries()) }
+                })
+                addView(Button(this@MainActivity).apply {
+                    text="AI 推荐"
+                    setOnClickListener {
+                        val chosen=selectedEntries()
+                        exitSelection()
+                        aiBatch(chosen)
+                    }
+                })
+                addView(Button(this@MainActivity).apply {
+                    text="全选本页"
+                    setOnClickListener {
+                        val checked=!items.indices.all { list.isItemChecked(it) }
+                        items.indices.forEach { list.setItemChecked(it,checked) }
+                        updateSelectionPanel()
+                    }
+                })
+                addView(Button(this@MainActivity).apply {
+                    text="退出"
+                    setOnClickListener { exitSelection() }
+                })
+            })
+        }
+        layout.addView(selectionPanel)
         val footer=row()
         status=TextView(this).apply { textSize=13f; maxLines=2; setOnClickListener { if (!busy) settings() } }
         footer.flex(status)
@@ -235,6 +296,22 @@ class MainActivity : Activity() {
         next=tool(R.drawable.right,"下一页") { page++; refresh() }
         footer.addView(previous); footer.addView(next)
         layout.addView(footer)
+        val navigation=row().apply {
+            setPadding(0,dp(4),0,dp(6))
+            for ((title,action) in listOf(
+                "文件" to { exitSelection() },
+                "标签" to { if (!busy) labelCenter() },
+                "任务" to { taskCenter() },
+                "设置" to { if (!busy) settings() }
+            )) {
+                flex(Button(this@MainActivity).apply {
+                    text=title
+                    isAllCaps=false
+                    setOnClickListener { action() }
+                })
+            }
+        }
+        layout.addView(navigation)
         setContentView(layout)
         layout.isFocusableInTouchMode=true
         layout.requestFocus()
@@ -250,6 +327,37 @@ class MainActivity : Activity() {
                     refresh { documents.importShared(incoming,it) }
                 }.setNegativeButton("取消") { _,_ -> finish() }.setOnCancelListener { finish() }.show()
         }
+    }
+
+    private fun selectedEntries(): List<Entry> = items.filterIndexed { index,_ -> list.isItemChecked(index) }
+
+    private fun updateSelectionPanel() {
+        if (!selectionMode) return
+        val count=selectedEntries().size
+        selectionCount.text="已选 $count 项"
+        selectionPanel.visibility=if (count>0) View.VISIBLE else View.GONE
+    }
+
+    private fun exitSelection() {
+        selectionMode=false
+        list.choiceMode=ListView.CHOICE_MODE_NONE
+        list.clearChoices()
+        previous.isEnabled=previousBeforeSelection
+        next.isEnabled=nextBeforeSelection
+        selectionPanel.visibility=View.GONE
+        (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
+    }
+
+    private fun taskCenter() {
+        val last=prefs.getLong("success.$account",0)
+        val time=if (last==0L) "暂无" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last))
+        val state=if (scanning) status.text.toString() else "当前没有运行中的扫描"
+        AlertDialog.Builder(this).setTitle("任务")
+            .setMessage("当前状态 · $state\n最近成功扫描 · $time\n后台扫描由系统在充电且空闲时运行。")
+            .setPositiveButton("关闭",null)
+            .setNeutralButton(if (scanning) "取消扫描" else "打开设置") { _,_ ->
+                if (scanning) ScanService.cancel() else settings()
+            }.show()
     }
 
     private fun pick() {
@@ -306,15 +414,31 @@ class MainActivity : Activity() {
     }
 
     private fun batchTag(chosen: List<Entry>) {
+        if (chosen.isEmpty()) return message("请先选择文件")
         val fields=form()
         val ai=Button(this).apply { text="AI 推荐标签" }
         fields.addView(ai)
-        val input=field(fields,"标签名称")
+        val input=field(fields,"新标签名称（可选）")
+        val picked=linkedSetOf<String>()
+        val summary=TextView(this).apply { textSize=12f }
+        fun updateSummary() {
+            summary.text=if (picked.isEmpty()) "尚未选择已有标签" else "已选择："+picked.joinToString("、")
+        }
+        fields.addView(summary)
         if (labels.isNotEmpty()) fields.addView(Button(this).apply {
-            text="选择已有标签"
+            text="选择已有标签（可多选）"
             setOnClickListener {
-                val available=labels.toList()
-                AlertDialog.Builder(this@MainActivity).setItems(available.toTypedArray()) { _,index -> input.setText(available[index]) }.show()
+                val available=labels.sorted()
+                val checked=BooleanArray(available.size) { available[it] in picked }
+                val names=available.map { name ->
+                    val record=catalog[name]
+                    listOf(record?.group?.takeIf { it.isNotBlank() },name).filterNotNull().joinToString(" · ")
+                }
+                AlertDialog.Builder(this@MainActivity).setTitle("选择已有标签")
+                    .setMultiChoiceItems(names.toTypedArray(),checked) { _,index,value ->
+                        if (value) picked.add(available[index]) else picked.remove(available[index])
+                    }.setPositiveButton("确定") { _,_ -> updateSummary() }
+                    .setNegativeButton("取消",null).show()
             }
         })
         val box=dialog("已选 ${chosen.size} 个文件",fields).setPositiveButton("添加标签",null)
@@ -322,10 +446,13 @@ class MainActivity : Activity() {
         ai.setOnClickListener { box.dismiss(); aiBatch(chosen) }
         fun submit(add: Boolean) {
             val name=input.text.toString().trim()
-            if (name.length !in 1..120) { input.error="请输入 1 到 120 个字符"; return }
+            if (name.isNotEmpty() && name.length !in 1..120) { input.error="请输入 1 到 120 个字符"; return }
+            val names=(picked + name.takeIf { it.isNotEmpty() }.orEmpty()).toList()
+            if (names.isEmpty()) { input.error="请选择已有标签或填写新标签"; return }
             if (busy || scanning) return message("请稍后重试")
             box.dismiss()
-            refresh { it.batch(chosen,name,add) }
+            exitSelection()
+            refresh { library -> names.forEach { library.batch(chosen,it,add) } }
         }
         box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit(true) }
         box.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { submit(false) }
@@ -1396,6 +1523,14 @@ class MainActivity : Activity() {
                 },2)
             }
         }.show()
+    }
+
+    override fun onBackPressed() {
+        if (selectionMode) {
+            exitSelection()
+            return
+        }
+        super.onBackPressed()
     }
 
     override fun onActivityResult(code: Int, result: Int, data: Intent?) {
