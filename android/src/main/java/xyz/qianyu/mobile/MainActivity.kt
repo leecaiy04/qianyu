@@ -203,6 +203,10 @@ class MainActivity : Activity() {
                     text=(if (entry.star) "★  " else "") + entry.title
                     textSize=16f; maxLines=2
                 }
+                if (selectionMode) {
+                    (view as CheckedTextView).isChecked=list.isItemChecked(position)
+                    return view
+                }
                 view.findViewById<TextView>(android.R.id.text2).apply {
                     val details=android.text.SpannableStringBuilder()
                     for (name in entry.tags + entry.inherited) {
@@ -335,10 +339,11 @@ class MainActivity : Activity() {
         if (!selectionMode) return
         val count=selectedEntries().size
         selectionCount.text="已选 $count 项"
-        selectionPanel.visibility=if (count>0) View.VISIBLE else View.GONE
+        if (count==0) exitSelection() else selectionPanel.visibility=View.VISIBLE
     }
 
     private fun exitSelection() {
+        if (!selectionMode) return
         selectionMode=false
         list.choiceMode=ListView.CHOICE_MODE_NONE
         list.clearChoices()
@@ -424,11 +429,12 @@ class MainActivity : Activity() {
         fun updateSummary() {
             summary.text=if (picked.isEmpty()) "尚未选择已有标签" else "已选择："+picked.joinToString("、")
         }
+        updateSummary()
         fields.addView(summary)
         if (labels.isNotEmpty()) fields.addView(Button(this).apply {
             text="选择已有标签（可多选）"
             setOnClickListener {
-                val available=labels.sorted()
+                val available=labels.sortedBy { catalog[it]?.fullPath }
                 val checked=BooleanArray(available.size) { available[it] in picked }
                 val names=available.map { name ->
                     val record=catalog[name]
@@ -436,8 +442,12 @@ class MainActivity : Activity() {
                 }
                 AlertDialog.Builder(this@MainActivity).setTitle("选择已有标签")
                     .setMultiChoiceItems(names.toTypedArray(),checked) { _,index,value ->
-                        if (value) picked.add(available[index]) else picked.remove(available[index])
-                    }.setPositiveButton("确定") { _,_ -> updateSummary() }
+                        checked[index]=value
+                    }.setPositiveButton("确定") { _,_ ->
+                        picked.clear()
+                        available.filterIndexedTo(picked) { index,_ -> checked[index] }
+                        updateSummary()
+                    }
                     .setNegativeButton("取消",null).show()
             }
         })
@@ -447,12 +457,26 @@ class MainActivity : Activity() {
         fun submit(add: Boolean) {
             val name=input.text.toString().trim()
             if (name.isNotEmpty() && name.length !in 1..120) { input.error="请输入 1 到 120 个字符"; return }
-            val names=(picked + name.takeIf { it.isNotEmpty() }.orEmpty()).toList()
+            val names=if (name.isEmpty()) picked.toSet() else picked + name
             if (names.isEmpty()) { input.error="请选择已有标签或填写新标签"; return }
             if (busy || scanning) return message("请稍后重试")
-            box.dismiss()
-            exitSelection()
-            refresh { library -> names.forEach { library.batch(chosen,it,add) } }
+            val affected=chosen.filter { entry -> names.any { (it in entry.tags)!=add } }
+            if (affected.isEmpty()) return message("没有需要更改的标签")
+            val verb=if (add) "添加" else "移除"
+            val source=account
+            AlertDialog.Builder(this).setTitle("预览 · 共 ${affected.size} 个文件")
+                .setMessage(verb+"手动标签\n"+names.joinToString("、")+"\n\n"+
+                    affected.joinToString("\n",limit=6,truncated="…") { it.path })
+                .setNegativeButton("返回修改",null)
+                .setPositiveButton("确认$verb") { _,_ ->
+                    if (busy || scanning || account!=source || !selectionMode) {
+                        box.dismiss()
+                        message("文件列表已刷新，请重新选择")
+                    } else {
+                        box.dismiss()
+                        refresh { it.batch(chosen,names,add) }
+                    }
+                }.show()
         }
         box.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener { submit(true) }
         box.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener { submit(false) }
@@ -530,6 +554,7 @@ class MainActivity : Activity() {
 
     private fun refresh(action: ((Library) -> Unit)? = null) {
         if (busy) return
+        exitSelection()
         busy=true
         progress.visibility=View.VISIBLE
         val query=search.query.toString()

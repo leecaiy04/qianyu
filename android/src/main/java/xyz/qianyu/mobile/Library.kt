@@ -406,17 +406,21 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
-    fun batch(entries: List<Entry>, tag: String, add: Boolean) {
-        require(entries.size in 1..100 && tag.isNotBlank() && tag.length<=120) { "请选择文件并填写有效标签" }
+    fun batch(entries: List<Entry>, tag: String, add: Boolean) = batch(entries,setOf(tag),add)
+
+    fun batch(entries: List<Entry>, tags: Set<String>, add: Boolean) {
+        require(entries.size in 1..100 && tags.isNotEmpty() && tags.all { it.isNotBlank() && it.length<=120 }) { "请选择文件并填写有效标签" }
         val changes=JSONArray()
-        for (entry in entries.distinctBy { it.path }) {
-            if ((tag in entry.tags)==add) continue
-            require(!add || entry.tags.size<128) { "有文件已达标签上限，未做修改" }
-            if (add && changes.length()==0 && scalar("SELECT value FROM state WHERE path=? AND kind='tag'",tag)==null) {
+        val rows=entries.distinctBy { it.path }
+        require(!add || rows.all { (it.tags + tags).size<=128 }) { "有文件将超过标签上限，未做修改" }
+        for (tag in tags) {
+            val affected=rows.filter { (tag in it.tags)!=add }
+            if (affected.isEmpty()) continue
+            if (add && scalar("SELECT value FROM state WHERE path=? AND kind='tag'",tag)==null) {
                 changes.put(JSONArray().put(JSONArray().put("tag").put(tag))
                     .put(JSONArray().put("").put("blue").put("")).put(stamp(tag,"tag","")))
             }
-            changes.put(JSONArray().put(JSONArray().put("link").put(entry.path).put(tag))
+            for (entry in affected) changes.put(JSONArray().put(JSONArray().put("link").put(entry.path).put(tag))
                 .put(if (add) true else JSONObject.NULL).put(stamp(entry.path,"link",tag)))
         }
         commitChanges(changes)
