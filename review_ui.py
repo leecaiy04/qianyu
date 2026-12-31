@@ -6,7 +6,7 @@ from PyQt5.QtCore import Qt
 
 from library import tag_path
 from review import DEFAULT_BATCH_SIZE, MAX_BATCH_SIZE, MAX_CONCURRENCY
-from widgets import BASE, button, icon, line
+from widgets import BASE, MUTED, button, icon, line
 
 
 class TagPicker(Ui.QTreeWidget):
