@@ -317,11 +317,14 @@ class Window(Ui.QMainWindow):
         self.count = label('', 13, MUTED)
         self.star = button('star','切换星标', self.toggle_star)
         self.assign = button('tags','批量整理文件', self.batch, '批量整理', True)
-        layout.addLayout(line(self.title, self.count, None, self.star, self.assign))
+        layout.addLayout(line(self.title, self.count, None, self.star))
         self.scope = Ui.QComboBox()
         self.scope.addItems(['选中文件 · 0','当前结果 · 0','整个资料库 · 0'])
         self.scope.setToolTip('先选择范围，再进行批量贴标或 AI 推荐')
-        layout.addLayout(line(label('整理范围', 12, MUTED, True), self.scope, None))
+        self.scope.currentIndexChanged.connect(self.update_scope)
+        layout.addLayout(line(label('整理范围', 12, MUTED, True), self.scope, None,
+                              button('tags','按所选范围推荐标签',lambda:self.batch_suggest(True,True),'AI 推荐'),
+                              self.assign))
         self.kind, self.days, self.sort = Ui.QComboBox(), Ui.QComboBox(), Ui.QComboBox()
         self.kind.addItems(['全部类型', *TYPES, '其他'])
         self.days.addItems(['修改时间', '近 7 天', '近 30 天', '近 1 年'])
@@ -407,7 +410,7 @@ class Window(Ui.QMainWindow):
         for widget in (self.preview_area, self.filename, self.meta, self.location):
             sheet.addWidget(widget)
         sheet.addLayout(line(self.open_button, self.reveal_button, button('copy','复制路径',self.copy_path),None))
-        sheet.addLayout(line(label('标签',14,bold=True),None,button('plus','管理标签',self.batch)))
+        sheet.addLayout(line(label('标签',14,bold=True),None,button('plus','管理标签',self.batch_selected)))
         self.chips = Ui.QListWidget()
         self.chips.setFlow(Ui.QListView.LeftToRight)
         self.chips.setWrapping(True)
@@ -1118,7 +1121,7 @@ class Window(Ui.QMainWindow):
         self.note_row = None
         chosen = self.selected()
         self.scope.setItemText(0, '选中文件 · %d' % len(chosen))
-        self.assign.setEnabled(bool(self.library and (chosen or self.model.rows)))
+        self.update_scope()
         self.star.setEnabled(bool(chosen))
         filled = bool(chosen) and all(row['starred'] for row in chosen)
         self.star.setIcon(icon('star', '#df9418' if filled else MUTED, filled))
@@ -1267,7 +1270,7 @@ class Window(Ui.QMainWindow):
                     menu.addAction('New API 摘要与标签…', lambda: self.analyze(row,True)).setEnabled(not self.tool_job.current and not self.worker)
         menu.addAction('复制路径', self.copy_path)
         menu.addSeparator()
-        menu.addAction('贴标签', self.batch)
+        menu.addAction('贴标签', self.batch_selected)
         self.recommend_actions(menu, self.selected())
         if self.view != 3 and any(row['kind'] == '图片' for row in self.selected()):
             menu.addAction('批量图片识字…', self.batch_ocr).setEnabled(not self.worker and not self.tool_job.current)
@@ -1510,6 +1513,14 @@ class Window(Ui.QMainWindow):
         if self.confirm('删除标签「%s」及相关规则和已保存的筛选？原文件不会被删除。' % self.tags[key]['name']):
             self.metadata('删除标签',lambda library:library.delete_tag(key))
 
+    def update_scope(self):
+        self.assign.setEnabled(bool(self.library and
+            (self.listing.selectionModel().hasSelection(), self.model.rows, self.rows)[self.scope.currentIndex()]))
+
+    def batch_selected(self):
+        self.scope.setCurrentIndex(0)
+        self.batch()
+
     def action_rows(self):
         scope = self.scope.currentIndex()
         if scope == 0:
@@ -1540,7 +1551,8 @@ class Window(Ui.QMainWindow):
         picker = TagPicker(self.tags, original, totals, len(rows), dialog)
         search.textChanged.connect(picker.filter)
         layout.addWidget(picker, 1)
-        hint = label('父级勾选会包含所有子标签。部分文件已有标签时会显示为半选。', 11, MUTED)
+        hint = label('', 12, ACCENT)
+        hint.setTextFormat(Qt.PlainText)
         hint.setWordWrap(True)
         layout.addWidget(hint)
 
@@ -1548,9 +1560,23 @@ class Window(Ui.QMainWindow):
             if self.edit_tag():
                 dialog.done(3)
 
+        apply = button('check','应用标签改动',dialog.accept,'确认应用',True)
         layout.addLayout(line(button('plus','新建标签',create,'新建'),None,
-                              button('x','取消',dialog.reject,'取消'),
-                              button('check','应用标签改动',dialog.accept,'应用',True)))
+                              button('x','取消',dialog.reject,'取消'), apply))
+        def preview():
+            changes = []
+            for key, state in picker.states().items():
+                if state == original[key] or state == Qt.PartiallyChecked:
+                    continue
+                count = len(rows)-totals[key] if state == Qt.Checked else totals[key]
+                changes.append('%s %s · %d 项' % ('新增' if state == Qt.Checked else '移除',
+                                                 tag_path(self.tags[key]), count))
+            apply.setEnabled(bool(changes))
+            hint.setText('　'.join(changes[:3]) + (' … 共 %d 个标签' % len(changes) if len(changes)>3 else '')
+                         if changes else '未更改 · 半选表示部分文件已有此标签')
+            hint.setToolTip('\n'.join(changes))
+        picker.changed.connect(preview)
+        preview()
         result = dialog.exec_()
         if result == 1:
             add, remove = [], []
@@ -1837,7 +1863,9 @@ class Window(Ui.QMainWindow):
     def ai_recommend(self):
         self.batch_suggest(remote=True)
 
-    def batch_suggest(self, remote=False):
+    def batch_suggest(self, remote=False, use_scope=False):
+        if not self.library:
+            return
         if self.worker or self.tool_job.current or self.query_job.current or self.debounce.isActive():
             self.statusBar().showMessage('请等待扫描、筛选或当前任务完成', 4000)
             return
@@ -1847,6 +1875,8 @@ class Window(Ui.QMainWindow):
             if not self.confirm('AI 只能从已有标签中推荐。现在创建第一个标签？') or not self.edit_tag():
                 return
         dialog = ReviewOptions(self,self.selected(),self.model.rows,self.rows,library.root,remote)
+        if use_scope:
+            dialog.scope.setCurrentIndex((0,1,3)[self.scope.currentIndex()])
         try:
             if not dialog.exec_():
                 return

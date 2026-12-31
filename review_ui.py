@@ -26,6 +26,7 @@ class TagPicker(Ui.QTreeWidget):
         self._build(tags, states, counts, total)
         self.itemChanged.connect(self._item_changed)
         self._sync_groups()
+        self.expandToDepth(0)
 
     def _build(self, tags, states, counts, total):
         root = self.invisibleRootItem()
@@ -67,7 +68,8 @@ class TagPicker(Ui.QTreeWidget):
             if state in (Qt.Checked, Qt.Unchecked):
                 self._changing = True
                 for child_key in self._descendant_tags(item):
-                    self.tag_items[child_key].setCheckState(0, state)
+                    if not self.tag_items[child_key].isHidden():
+                        self.tag_items[child_key].setCheckState(0, state)
                 self._changing = False
         self._sync_groups()
         self.changed.emit()
@@ -75,7 +77,8 @@ class TagPicker(Ui.QTreeWidget):
     def _sync_groups(self):
         self._changing = True
         for group in sorted(self.group_items.values(), key=lambda item: self._depth(item), reverse=True):
-            states = [self.tag_items[key].checkState(0) for key in self._descendant_tags(group)]
+            states = [self.tag_items[key].checkState(0) for key in self._descendant_tags(group)
+                      if not self.tag_items[key].isHidden()]
             if not states:
                 state = Qt.Unchecked
             elif all(value == Qt.Checked for value in states):
@@ -100,11 +103,13 @@ class TagPicker(Ui.QTreeWidget):
     def filter(self, text):
         needle = text.casefold().strip()
         for key, item in self.tag_items.items():
-            item.setHidden(bool(needle) and needle not in item.toolTip(0).casefold() and
-                            needle not in item.text(0).casefold())
+            item.setHidden(bool(needle) and needle not in item.toolTip(0).casefold())
         for group in self.group_items.values():
             group.setHidden(bool(needle) and not any(not self.tag_items[key].isHidden()
                             for key in self._descendant_tags(group)))
+            if needle and not group.isHidden():
+                group.setExpanded(True)
+        self._sync_groups()
 
 
 class ReviewOptions(Ui.QDialog):

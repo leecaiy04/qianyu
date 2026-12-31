@@ -79,6 +79,12 @@ class Desktop(unittest.TestCase):
         self.app.processEvents()
         self.assertEqual(picker.states()[1], Qt.Checked)
         self.assertEqual(picker.states()[2], Qt.Checked)
+        picker.filter('可研')
+        group.setCheckState(0, Qt.Unchecked)
+        picker.filter('')
+        self.assertEqual(picker.states()[1], Qt.Unchecked)
+        self.assertEqual(picker.states()[2], Qt.Checked)
+        self.assertEqual(group.checkState(0), Qt.PartiallyChecked)
 
     def test_about_is_manual_and_works_without_library(self):
         from PyQt5 import QtWidgets as Ui
