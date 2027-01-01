@@ -1,4 +1,4 @@
-# 签屿 Android 1.10.0-alpha21
+# 签屿 Android 1.10.1-alpha22
 
 本版本支持资料库中的 `.qianyu/tags.json` 文件夹配置。配置只读，不会修改原文件。根目录配置会被所有子目录继承，子目录配置会追加到父级，删除或修正配置后重新扫描即可刷新。配置错误只显示为扫描提示，不会阻止普通文件进入索引。
 
@@ -56,4 +56,4 @@ Android 8.0 及以上。使用同一签名的 alpha2 可直接覆盖升级。alp
 
 使用 JDK 17、Android SDK 36 和 Gradle 9.3.1，在仓库根目录执行 `gradle -p android assembleDebug`。集成测试需要由工作流生成的桌面样本和 Android 模拟器。
 
-GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.10.0-alpha21-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。
+GitHub Actions 生成未签名 release APK 和 SHA256SUMS。先在产物目录执行 `sha256sum -c SHA256SUMS`，再在具备原签名、OpenSSL 和 Android Build Tools 的环境执行 `sh android/sign-alpha.sh <路径/Qianyu-1.10.1-alpha22-unsigned.apk>`。签名包生成在原包旁。脚本核对 `${XDG_DATA_HOME:-$HOME/.local/share}/qianyu-android-alpha/` 中的公开证书指纹，避免误签导致覆盖升级失败。私钥留在签名机。个人开发使用 assembleDebug。
