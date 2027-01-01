@@ -14,7 +14,7 @@ from threading import Event
 from PyQt5 import QtCore as Core, QtGui as Gui, QtWidgets as Ui, QtNetwork
 from PyQt5.QtCore import Qt
 
-from library import COLORS, TYPES, Library, ScanConfirmation, export_csv, filter_files, scan_scopes, split_query, tag_path
+from library import COLORS, TYPES, Library, ScanConfirmation, export_csv, filter_files, folder_counts, scan_scopes, split_query, tag_path
 from library import inline_tags, related_tags, date_span, time_field, numeric_field
 from jobs import Channel
 from review import apply_review, automatic_review, load_plan, plan_review, remote_review, request_tags
@@ -25,8 +25,9 @@ from sync_ui import Sync
 from documents import (IMAGES, available_path, clear_documents, duplicates, extract, index_documents,
                        index_images, recognize, search_documents)
 from extensions import local_model, publish, rank_tags, windows_menu
-from widgets import (ACCENT, BASE, MUTED, STYLE, FileList, FilePainter, Files, HelpDialog, TagEditor, TagTree, button,
-                     file_size, file_symbol, icon, label, line, modified, preview)
+from widgets import (ACCENT, BASE, DARK_STYLE, INK, MUTED, STYLE, FileList, FilePainter, Files, FolderTree,
+                     HelpDialog, TagEditor, TagTree, button, file_size, file_symbol, icon, label, line, modified,
+                     preview)
 from update_ui import AboutDialog
 
 
@@ -107,6 +108,7 @@ class Window(Ui.QMainWindow):
         self.pdf = None
         self.pdf_tool = Core.QStandardPaths.findExecutable('pdftoppm')
         self.view = 0
+        self.active_folder = ''
         self.rows, self.tags, self.filters = [], {}, set()
         self.model = Files()
         self.query_job = Channel(self)
@@ -135,18 +137,29 @@ class Window(Ui.QMainWindow):
         layout = Ui.QHBoxLayout(container)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
+        self.nav_rail = self.make_nav_rail()
         self.rail = self.make_sidebar()
         self.middle = self.make_middle()
         self.detail = self.make_detail()
-        layout.addWidget(self.rail)
-        layout.addWidget(self.middle, 1)
-        layout.addWidget(self.detail)
+        self.splitter = Ui.QSplitter(Qt.Horizontal)
+        self.splitter.setHandleWidth(1)
+        self.splitter.setChildrenCollapsible(False)
+        self.splitter.addWidget(self.rail)
+        self.splitter.addWidget(self.middle)
+        self.splitter.addWidget(self.detail)
+        self.splitter.setStretchFactor(0, 0)
+        self.splitter.setStretchFactor(1, 1)
+        self.splitter.setStretchFactor(2, 0)
+        self.splitter.setSizes([248, 700, 304])
+        layout.addWidget(self.nav_rail)
+        layout.addWidget(self.splitter, 1)
         self.statusBar().setSizeGripEnabled(False)
         self.ai_stop = None
         self.stop_recommend = button('x','停止后续请求，保留已返回的建议',self.stop_tool,'停止 AI 推荐')
         self.statusBar().addPermanentWidget(self.stop_recommend)
         self.stop_recommend.hide()
         self.cloud = Sync(self)
+        self.set_view_mode(self.settings.value('grid', False, type=bool))
         self.theme(self.settings.value('dark',False,type=bool))
         self.keys = []
         for sequence,action in [('Ctrl+Z',self.undo_tags)] + [
@@ -161,6 +174,7 @@ class Window(Ui.QMainWindow):
             shortcut.activated.connect(action)
             self.keys.append(shortcut)
         self.history = self.settings.value('folders', [], type=list)
+        self.refresh_lib_rail()
         self.rebuild()
         if folder:
             self.load(folder)
@@ -171,24 +185,114 @@ class Window(Ui.QMainWindow):
         self.settings.setValue('dark',dark)
         app = Ui.QApplication.instance()
         app.setProperty('dark',dark)
-        style = STYLE
-        if dark:
-            style += '''
-            QWidget {color:#e5e8ec;}
-            QMainWindow,QDialog,#middle,#detail,QScrollArea,QAbstractItemView,QMenu {background:#202326;}
-            #rail,#rail QListWidget,#rail QTreeWidget,QStatusBar {background:#181b1e;}
-            QLineEdit,QComboBox,QPlainTextEdit,QPushButton {background:#303438;border-color:#495056;}
-            QListWidget::item:hover,QMenu::item:selected,QPushButton:hover,QPushButton#flat:hover {background:#39434a;}
-            QTreeWidget::item:selected,QListWidget::item:selected,QPushButton:checked {background:#20544e;color:#acf5da;}
-            #rail,#detail {border-color:#39434a;}
-            '''
-        app.setStyleSheet(style)
+        app.setStyleSheet(STYLE + DARK_STYLE if dark else STYLE)
+        if hasattr(self, 'theme_button'):
+            self.theme_button.setIcon(icon('sun' if dark else 'moon', '#cbd5e1'))
+            self.theme_button.setToolTip('切换浅色模式' if dark else '切换深色模式')
         for widget in self.findChildren(Ui.QLabel):
             if widget.property('labelStyle'):
                 original = widget.property('labelStyle')
-                widget.setStyleSheet(original.replace('#223347','#eceff2').replace(MUTED,'#bac6cf').replace(ACCENT,'#68dcca') if dark else original)
+                widget.setStyleSheet(original.replace(INK,'#e6edf3').replace('#223347','#e6edf3').replace(
+                    MUTED,'#9aa7b6').replace(ACCENT,'#5eead4') if dark else original)
+        preview_style = 'background:%s;border:1px solid %s;border-radius:8px;font-size:13px;' % (
+            ('#252b34', '#323a46') if dark else ('#f1f5f9', '#e2e8f0'))
         for widget in (self.picture,self.excerpt):
-            widget.setStyleSheet('background:%s;border:none;border-radius:6px;font-size:13px;' % ('#303438' if dark else '#f5f8fa'))
+            widget.setStyleSheet(preview_style)
+        self.listing.viewport().update()
+
+    def set_view_mode(self, grid_enabled):
+        self.settings.setValue('grid', bool(grid_enabled))
+        self.listing.grid(bool(grid_enabled))
+        if hasattr(self, 'view_list_btn'):
+            self.view_list_btn.blockSignals(True)
+            self.view_grid_btn.blockSignals(True)
+            self.view_list_btn.setChecked(not grid_enabled)
+            self.view_grid_btn.setChecked(bool(grid_enabled))
+            self.view_list_btn.blockSignals(False)
+            self.view_grid_btn.blockSignals(False)
+
+    def make_nav_rail(self):
+        rail = Ui.QWidget()
+        rail.setObjectName('nav_rail')
+        rail.setFixedWidth(54)
+        layout = Ui.QVBoxLayout(rail)
+        layout.setContentsMargins(9, 14, 9, 12)
+        layout.setSpacing(8)
+        logo = Ui.QLabel()
+        logo.setPixmap(self.windowIcon().pixmap(32, 32))
+        logo.setAlignment(Qt.AlignCenter)
+        logo.setToolTip('签屿 · 文件标签管理')
+        layout.addWidget(logo)
+        sep = Ui.QFrame()
+        sep.setFixedHeight(1)
+        sep.setStyleSheet('background:rgba(255,255,255,0.12);')
+        layout.addWidget(sep)
+        self.lib_tiles_layout = Ui.QVBoxLayout()
+        self.lib_tiles_layout.setContentsMargins(0, 2, 0, 2)
+        self.lib_tiles_layout.setSpacing(7)
+        layout.addLayout(self.lib_tiles_layout)
+        add_lib = Ui.QPushButton()
+        add_lib.setObjectName('rail_btn')
+        add_lib.setFixedSize(34, 34)
+        add_lib.setIcon(icon('folder-plus', '#94a3b8'))
+        add_lib.setIconSize(Core.QSize(18, 18))
+        add_lib.setToolTip('打开新资料库 (Ctrl+O)')
+        add_lib.setCursor(Qt.PointingHandCursor)
+        add_lib.clicked.connect(self.choose)
+        layout.addWidget(add_lib, alignment=Qt.AlignHCenter)
+        layout.addStretch()
+        self.theme_button = Ui.QPushButton()
+        self.theme_button.setObjectName('rail_btn')
+        self.theme_button.setFixedSize(34, 34)
+        self.theme_button.setIcon(icon('moon', '#cbd5e1'))
+        self.theme_button.setIconSize(Core.QSize(17, 17))
+        self.theme_button.setToolTip('切换深色模式')
+        self.theme_button.setCursor(Qt.PointingHandCursor)
+        self.theme_button.clicked.connect(lambda: self.theme(not bool(Ui.QApplication.instance().property('dark'))))
+        layout.addWidget(self.theme_button, alignment=Qt.AlignHCenter)
+        tasks = Ui.QPushButton()
+        tasks.setObjectName('rail_btn')
+        tasks.setFixedSize(34, 34)
+        tasks.setIcon(icon('layers', '#94a3b8'))
+        tasks.setIconSize(Core.QSize(17, 17))
+        tasks.setToolTip('后台任务与状态')
+        tasks.setCursor(Qt.PointingHandCursor)
+        tasks.clicked.connect(self.task_center)
+        layout.addWidget(tasks, alignment=Qt.AlignHCenter)
+        guide = Ui.QPushButton()
+        guide.setObjectName('rail_btn')
+        guide.setFixedSize(34, 34)
+        guide.setIcon(icon('circle-help', '#94a3b8'))
+        guide.setIconSize(Core.QSize(17, 17))
+        guide.setToolTip('帮助与使用教程 (F1)')
+        guide.setCursor(Qt.PointingHandCursor)
+        guide.clicked.connect(self.help)
+        layout.addWidget(guide, alignment=Qt.AlignHCenter)
+        return rail
+
+    def refresh_lib_rail(self):
+        if not hasattr(self, 'lib_tiles_layout'):
+            return
+        while self.lib_tiles_layout.count():
+            item = self.lib_tiles_layout.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        palette = list(COLORS.values())
+        current = str(self.library.root) if self.library else ''
+        for idx, path in enumerate(self.history[:7]):
+            name = Path(path).name or path
+            tile = Ui.QPushButton(name[:1].upper())
+            tile.setObjectName('lib_tile')
+            tile.setFixedSize(34, 34)
+            tile.setCursor(Qt.PointingHandCursor)
+            tile.setToolTip('%s\n%s' % (name, path))
+            active = path == current
+            tile.setProperty('active', 'true' if active else 'false')
+            tint = palette[idx % len(palette)]
+            tile.setStyleSheet(
+                'QPushButton#lib_tile { background:%s; color:white; }' % (ACCENT if active else tint))
+            tile.clicked.connect(lambda checked=False, target=path: self.load(target) if target != current else None)
+            self.lib_tiles_layout.addWidget(tile, alignment=Qt.AlignHCenter)
 
     def quick_search(self):
         if self.isMinimized():
@@ -232,68 +336,181 @@ class Window(Ui.QMainWindow):
     def make_sidebar(self):
         rail = Ui.QWidget()
         rail.setObjectName('rail')
-        rail.setFixedWidth(216)
+        rail.setMinimumWidth(212)
+        rail.setMaximumWidth(380)
         layout = Ui.QVBoxLayout(rail)
-        layout.setContentsMargins(14, 18, 14, 12)
-        logo = label('')
-        logo.setPixmap(self.windowIcon().pixmap(34, 34))
-        layout.addLayout(line(logo, label('签屿', 21, ACCENT, True), None,
-                              button('circle-help','帮助与使用教程 (F1)',self.help),
-                              button('folder-plus','打开资料库',self.choose)))
-        layout.addSpacing(10)
+        layout.setContentsMargins(12, 14, 12, 10)
+        layout.setSpacing(8)
         self.folders = Ui.QComboBox()
         self.folders.addItem('选择资料库')
         self.folders.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.folders.activated.connect(self.switch)
         layout.addWidget(self.folders)
-        layout.addSpacing(10)
+
         self.views = Ui.QListWidget()
-        self.views.setFixedHeight(182)
-        self.views.setIconSize(Core.QSize(18,18))
+        self.views.setFixedHeight(164)
+        self.views.setIconSize(Core.QSize(16, 16))
         self.views.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.views.currentRowChanged.connect(self.change_view)
         layout.addWidget(self.views)
+
         self.smart = Ui.QComboBox()
         self.smart.setSizeAdjustPolicy(Ui.QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.smart.activated.connect(self.smart_open)
         layout.addWidget(self.smart)
-        self.new_tag = button('plus','新建标签',self.edit_tag)
-        self.tag_options = button('arrow-up-down','标签视图与排序',self.tag_options_menu)
-        layout.addLayout(line(label('标签', 13, MUTED, True), None, self.tag_options, self.new_tag))
+
+        # TagLyst-inspired 4-dimension segmented switcher: 标签 / 目录 / 类型 / 时间
+        dim_wrap = Ui.QWidget()
+        dim_wrap.setObjectName('seg_wrap')
+        dim_row = Ui.QHBoxLayout(dim_wrap)
+        dim_row.setContentsMargins(3, 3, 3, 3)
+        dim_row.setSpacing(2)
+        self.dim_group = Ui.QButtonGroup(self)
+        self.dim_group.setExclusive(True)
+        for idx, (title, tip) in enumerate([
+            ('标签', '按标签分组与云筛选'),
+            ('目录', '按文件夹层级筛选'),
+            ('类型', '按文件格式类型筛选'),
+            ('时间', '按修改时间与业务时间标签筛选'),
+        ]):
+            tab = Ui.QPushButton(title)
+            tab.setObjectName('seg')
+            tab.setCheckable(True)
+            tab.setToolTip(tip)
+            tab.setCursor(Qt.PointingHandCursor)
+            if idx == 0:
+                tab.setChecked(True)
+            self.dim_group.addButton(tab, idx)
+            dim_row.addWidget(tab)
+        layout.addWidget(dim_wrap)
+
+        self.dim_stack = Ui.QStackedWidget()
+        self.dim_group.buttonClicked[int].connect(self.dim_stack.setCurrentIndex)
+        layout.addWidget(self.dim_stack, 1)
+
+        # Dimension 0: Tags
+        tag_page = Ui.QWidget()
+        tag_layout = Ui.QVBoxLayout(tag_page)
+        tag_layout.setContentsMargins(0, 4, 0, 0)
+        tag_layout.setSpacing(7)
+        self.new_tag = button('plus', '新建标签 (Ctrl+N)', self.edit_tag)
+        self.tag_options = button('arrow-up-down', '标签视图与排序', self.tag_options_menu)
+        tag_layout.addLayout(line(label('标签分组', 12, MUTED, True), None, self.tag_options, self.new_tag))
         self.find_tag = Ui.QLineEdit()
-        self.find_tag.setPlaceholderText('查找标签')
+        self.find_tag.setPlaceholderText('查找标签或别名')
         self.find_tag.setClearButtonEnabled(True)
         self.find_tag.textChanged.connect(self.show_tags)
-        layout.addWidget(self.find_tag)
+        tag_layout.addWidget(self.find_tag)
         self.tag_list = TagTree()
         self.tag_list.dropped.connect(self.drop_tag)
-        self.tag_list.setIconSize(Core.QSize(17,17))
+        self.tag_list.setIconSize(Core.QSize(16, 16))
         self.tag_list.setSelectionMode(Ui.QAbstractItemView.MultiSelection)
         self.tag_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.tag_list.itemClicked.connect(self.toggle_tag)
         self.tag_list.setContextMenuPolicy(Qt.CustomContextMenu)
         self.tag_list.customContextMenuRequested.connect(self.tag_menu)
-        layout.addWidget(self.tag_list, 1)
+        tag_layout.addWidget(self.tag_list, 1)
         self.logic = Ui.QComboBox()
         self.logic.addItems(['标签：同时包含', '标签：包含任一'])
         self.logic.currentIndexChanged.connect(self.filter)
-        layout.addWidget(self.logic)
-        self.advanced_tags = Ui.QPushButton('高级筛选…')
+        self.advanced_tags = Ui.QPushButton('高级…')
+        self.advanced_tags.setToolTip('高级多组标签条件（且 / 或 / 排除）')
         self.advanced_tags.clicked.connect(self.edit_tag_filter)
-        layout.addWidget(self.advanced_tags)
+        tag_layout.addLayout(line(self.logic, self.advanced_tags))
+        self.dim_stack.addWidget(tag_page)
+
+        # Dimension 1: Folders (Directory Tree)
+        folder_page = Ui.QWidget()
+        folder_layout = Ui.QVBoxLayout(folder_page)
+        folder_layout.setContentsMargins(0, 4, 0, 0)
+        folder_layout.setSpacing(7)
+        clear_folder_btn = button('x', '查看全部目录', lambda: self.select_folder(''))
+        folder_layout.addLayout(line(label('目录层级', 12, MUTED, True), None, clear_folder_btn))
+        self.find_folder = Ui.QLineEdit()
+        self.find_folder.setPlaceholderText('查找目录')
+        self.find_folder.setClearButtonEnabled(True)
+        self.find_folder.textChanged.connect(self.show_folders)
+        folder_layout.addWidget(self.find_folder)
+        self.folder_tree = FolderTree()
+        self.folder_tree.setIconSize(Core.QSize(16, 16))
+        self.folder_tree.itemClicked.connect(self.click_folder)
+        self.folder_tree.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.folder_tree.customContextMenuRequested.connect(self.folder_menu)
+        folder_layout.addWidget(self.folder_tree, 1)
+        self.dim_stack.addWidget(folder_page)
+
+        # Dimension 2: File Types
+        kind_page = Ui.QWidget()
+        kind_layout = Ui.QVBoxLayout(kind_page)
+        kind_layout.setContentsMargins(0, 4, 0, 0)
+        kind_layout.setSpacing(7)
+        kind_layout.addWidget(label('按文件类型筛选', 12, MUTED, True))
+        self.kind = Ui.QComboBox(self)
+        self.kind.addItems(['全部类型', *TYPES, '其他'])
+        self.kind.hide()
+        self.kind.currentIndexChanged.connect(self.on_kind_combo)
+        self.kind_list = Ui.QListWidget()
+        self.kind_list.setIconSize(Core.QSize(16, 16))
+        self.kind_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.kind_list.currentRowChanged.connect(self.on_kind_list)
+        kind_layout.addWidget(self.kind_list, 1)
+        self.dim_stack.addWidget(kind_page)
+
+        # Dimension 3: Time & Numeric
+        time_page = Ui.QWidget()
+        time_layout = Ui.QVBoxLayout(time_page)
+        time_layout.setContentsMargins(0, 4, 0, 0)
+        time_layout.setSpacing(7)
+        time_layout.addWidget(label('修改时间', 12, MUTED, True))
+        self.days = Ui.QComboBox(self)
+        self.days.addItems(['修改时间', '近 7 天', '近 30 天', '近 1 年'])
+        self.days.hide()
+        self.days.currentIndexChanged.connect(self.on_days_combo)
+        self.days_list = Ui.QListWidget()
+        self.days_list.setFixedHeight(132)
+        self.days_list.setIconSize(Core.QSize(15, 15))
+        self.days_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        for idx, text in enumerate(['全部时间', '近 7 天', '近 30 天', '近 1 年']):
+            item = Ui.QListWidgetItem(icon('calendar', ACCENT if idx == 0 else MUTED), text)
+            item.setSizeHint(Core.QSize(150, 31))
+            self.days_list.addItem(item)
+        self.days_list.setCurrentRow(0)
+        self.days_list.currentRowChanged.connect(self.on_days_list)
+        time_layout.addWidget(self.days_list)
+        time_layout.addWidget(label('业务时间标签', 12, MUTED, True))
+        self.time_tree = Ui.QTreeWidget()
+        self.time_tree.setHeaderHidden(True)
+        self.time_tree.setIndentation(14)
+        self.time_tree.setUniformRowHeights(True)
+        self.time_tree.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.time_tree.itemClicked.connect(self.click_time_node)
+        time_layout.addWidget(self.time_tree, 1)
+        self.time_button = Ui.QPushButton('时间标签')
+        self.time_button.clicked.connect(self.choose_period)
+        self.number_button = Ui.QPushButton('数字标签')
+        self.number_button.clicked.connect(self.choose_number)
+        time_layout.addLayout(line(self.time_button, self.number_button))
+        self.dim_stack.addWidget(time_page)
         return rail
 
     def make_middle(self):
         middle = Ui.QWidget()
         middle.setObjectName('middle')
-        middle.setMinimumWidth(445)
-        layout = Ui.QVBoxLayout(middle)
-        layout.setContentsMargins(18, 18, 18, 12)
-        layout.setSpacing(12)
+        middle.setMinimumWidth(430)
+        outer = Ui.QVBoxLayout(middle)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        body = Ui.QWidget()
+        layout = Ui.QVBoxLayout(body)
+        layout.setContentsMargins(16, 14, 16, 8)
+        layout.setSpacing(10)
+
+        # Top Command Bar: Search + View Switcher + Sort + Actions
         self.search = Ui.QLineEdit()
-        self.search.setMinimumHeight(35)
+        self.search.setMinimumHeight(36)
         self.search.addAction(icon('search'), Ui.QLineEdit.LeadingPosition)
-        self.search.setPlaceholderText('搜索文件、路径、标签和备注')
+        self.search.setPlaceholderText('搜索文件、路径、tag:标签和备注 (Ctrl+F)')
         self.search.setClearButtonEnabled(True)
         self.tag_completion = Ui.QCompleter(self)
         self.completion_paths = Core.QStringListModel(self.tag_completion)
@@ -309,39 +526,58 @@ class Window(Ui.QMainWindow):
         self.debounce = Core.QTimer(self, singleShot=True, interval=160)
         self.debounce.timeout.connect(self.filter)
         self.search.textChanged.connect(lambda: self.debounce.start())
+
+        view_wrap = Ui.QWidget()
+        view_wrap.setObjectName('seg_wrap')
+        view_row = Ui.QHBoxLayout(view_wrap)
+        view_row.setContentsMargins(2, 2, 2, 2)
+        view_row.setSpacing(2)
+        self.view_list_btn = Ui.QPushButton('列表')
+        self.view_list_btn.setObjectName('seg')
+        self.view_list_btn.setCheckable(True)
+        self.view_list_btn.setChecked(True)
+        self.view_list_btn.setIcon(icon('list', MUTED))
+        self.view_list_btn.setIconSize(Core.QSize(14, 14))
+        self.view_list_btn.setToolTip('详细列表视图')
+        self.view_list_btn.setCursor(Qt.PointingHandCursor)
+        self.view_list_btn.clicked.connect(lambda: self.set_view_mode(False))
+        self.view_grid_btn = Ui.QPushButton('卡片')
+        self.view_grid_btn.setObjectName('seg')
+        self.view_grid_btn.setCheckable(True)
+        self.view_grid_btn.setIcon(icon('layout-grid', MUTED))
+        self.view_grid_btn.setIconSize(Core.QSize(14, 14))
+        self.view_grid_btn.setToolTip('卡片网格视图')
+        self.view_grid_btn.setCursor(Qt.PointingHandCursor)
+        self.view_grid_btn.clicked.connect(lambda: self.set_view_mode(True))
+        view_row.addWidget(self.view_list_btn)
+        view_row.addWidget(self.view_grid_btn)
+
+        self.sort = Ui.QComboBox()
+        self.sort.addItems(['最新修改', '文件名称', '文件大小'])
+        self.sort.currentIndexChanged.connect(self.filter)
         self.refresh_button = button('refresh-cw', '刷新整个资料库 (F5)', self.refresh_or_stop)
         self.more = button('ellipsis', '资料库操作', self.menu)
-        layout.addLayout(line(self.search, self.refresh_button,
-                              button('panel-right','显示或隐藏详情',self.toggle_detail), self.more))
-        self.title = label(VIEWS[0], 18, bold=True)
-        self.count = label('', 13, MUTED)
-        self.star = button('star','切换星标', self.toggle_star)
-        self.assign = button('tags','批量整理文件', self.batch, '批量整理', True)
-        layout.addLayout(line(self.title, self.count, None, self.star))
-        self.scope = Ui.QComboBox()
-        self.scope.addItems(['选中文件 · 0','当前结果 · 0','整个资料库 · 0'])
-        self.scope.setToolTip('先选择范围，再进行批量贴标或 AI 推荐')
-        self.scope.currentIndexChanged.connect(self.update_scope)
-        layout.addLayout(line(label('整理范围', 12, MUTED, True), self.scope, None,
-                              button('tags','按所选范围推荐标签',lambda:self.batch_suggest(True,True),'AI 推荐'),
-                              self.assign))
-        self.kind, self.days, self.sort = Ui.QComboBox(), Ui.QComboBox(), Ui.QComboBox()
-        self.kind.addItems(['全部类型', *TYPES, '其他'])
-        self.days.addItems(['修改时间', '近 7 天', '近 30 天', '近 1 年'])
-        self.sort.addItems(['最新修改', '文件名称', '文件大小'])
-        for combo in (self.kind, self.days, self.sort):
-            combo.currentIndexChanged.connect(self.filter)
-        self.clear = button('x', '清空所有筛选', self.clear_filters)
-        self.time_button = Ui.QPushButton('时间标签')
-        self.time_button.clicked.connect(self.choose_period)
-        self.number_button = Ui.QPushButton('数字标签')
-        self.number_button.clicked.connect(self.choose_number)
-        layout.addLayout(line(self.kind, self.days, self.time_button, self.number_button,
-                              self.sort, None, self.clear))
-        self.active_tags = label('', 13, ACCENT)
+        layout.addLayout(line(self.search, view_wrap, self.sort, self.refresh_button,
+                              button('panel-right', '显示或隐藏详情', self.toggle_detail), self.more))
+
+        # Context Title + Active Filter Pills Strip
+        self.title = label(VIEWS[0], 17, bold=True)
+        self.count = label('', 12, MUTED)
+        self.clear = button('x', '清空所有筛选 (Esc)', self.clear_filters, '清空筛选')
+        self.clear.hide()
+        self.filter_pills_wrap = Ui.QWidget()
+        self.filter_pills = Ui.QHBoxLayout(self.filter_pills_wrap)
+        self.filter_pills.setContentsMargins(0, 0, 0, 0)
+        self.filter_pills.setSpacing(5)
+        layout.addLayout(line(self.title, self.count, self.filter_pills_wrap, None, self.clear))
+
+        self.active_tags = label('', 12, ACCENT)
         self.active_tags.setWordWrap(True)
-        self.active_tags.setMaximumHeight(46)
+        self.active_tags.setMaximumHeight(40)
+        self.active_tags.hide()
         layout.addWidget(self.active_tags)
+
+        # File Display View
         self.listing = FileList()
         self.listing.setDragEnabled(True)
         self.listing.setModel(self.model)
@@ -357,81 +593,137 @@ class Window(Ui.QMainWindow):
         self.listing.setContextMenuPolicy(Qt.CustomContextMenu)
         self.listing.customContextMenuRequested.connect(self.file_menu)
         layout.addWidget(self.listing, 1)
+
         self.empty = Ui.QWidget()
         empty_layout = Ui.QVBoxLayout(self.empty)
         empty_layout.addStretch()
         picture = label('')
         picture.setPixmap(icon('folder-open', ACCENT).pixmap(58, 58))
         empty_layout.addWidget(picture, alignment=Qt.AlignCenter)
-        self.empty_label = label('', 16, MUTED)
+        self.empty_label = label('', 15, MUTED)
         empty_layout.addWidget(self.empty_label, alignment=Qt.AlignCenter)
         self.start = button('folder-plus', '选择资料库文件夹', self.choose, '打开文件夹', True)
         empty_layout.addWidget(self.start, alignment=Qt.AlignCenter)
         empty_layout.addStretch()
         layout.addWidget(self.empty, 1)
+        outer.addWidget(body, 1)
+
+        # Sleek Bottom Batch Action Bar (Scope-First Workflow)
+        batch_bar = Ui.QWidget()
+        batch_bar.setObjectName('batch_bar')
+        bar_layout = Ui.QHBoxLayout(batch_bar)
+        bar_layout.setContentsMargins(16, 8, 16, 8)
+        bar_layout.setSpacing(8)
+        self.scope = Ui.QComboBox()
+        self.scope.addItems(['选中文件 · 0', '当前结果 · 0', '整个资料库 · 0'])
+        self.scope.setToolTip('先选择范围，再进行批量贴标或 AI 推荐')
+        self.scope.currentIndexChanged.connect(self.update_scope)
+        self.star = button('star', '切换星标', self.toggle_star)
+        self.ai_scope_button = button('sparkles', '按所选范围推荐标签',
+                                      lambda: self.batch_suggest(True, True), 'AI 推荐', soft=True)
+        self.assign = button('tags', '批量整理文件 (Ctrl+T)', self.batch, '批量整理', True)
+        bar_layout.addWidget(label('整理范围', 12, MUTED, True))
+        bar_layout.addWidget(self.scope)
+        bar_layout.addWidget(self.star)
+        bar_layout.addStretch()
+        bar_layout.addWidget(self.ai_scope_button)
+        bar_layout.addWidget(self.assign)
+        outer.addWidget(batch_bar)
         return middle
 
     def make_detail(self):
         detail = Ui.QWidget()
         detail.setObjectName('detail')
-        detail.setFixedWidth(282)
+        detail.setMinimumWidth(268)
+        detail.setMaximumWidth(420)
         layout = Ui.QVBoxLayout(detail)
-        layout.setContentsMargins(16, 19, 16, 12)
-        layout.addLayout(line(label('文件详情',15,bold=True), None, button('x','收起',self.toggle_detail)))
-        self.hint = label('未选择文件',14,MUTED)
+        layout.setContentsMargins(15, 16, 15, 12)
+        layout.setSpacing(10)
+        layout.addLayout(line(label('文件详情', 15, bold=True), None, button('x', '收起详情栏', self.toggle_detail)))
+
+        self.hint = label('选择文件查看预览与标签', 13, MUTED)
         self.hint.setAlignment(Qt.AlignCenter)
         layout.addWidget(self.hint, 1)
+
+        # Multi-selection inspector summary card
+        self.multi_sheet = Ui.QWidget()
+        multi_layout = Ui.QVBoxLayout(self.multi_sheet)
+        multi_layout.setContentsMargins(0, 6, 0, 0)
+        multi_layout.setSpacing(10)
+        card = Ui.QFrame()
+        card.setObjectName('info_card')
+        card_layout = Ui.QVBoxLayout(card)
+        card_layout.setContentsMargins(14, 14, 14, 14)
+        card_layout.setSpacing(8)
+        self.multi_title = label('', 16, ACCENT, True)
+        self.multi_meta = label('', 12, MUTED)
+        self.multi_meta.setWordWrap(True)
+        card_layout.addWidget(self.multi_title)
+        card_layout.addWidget(self.multi_meta)
+        card_layout.addSpacing(4)
+        card_layout.addWidget(button('tags', '为选中文件批量贴标', self.batch_selected, '批量贴标 / 移除', True))
+        card_layout.addWidget(button('sparkles', '对选中文件运行 AI 推荐', self.ai_recommend, 'AI 推荐标签', soft=True))
+        card_layout.addLayout(line(button('star', '批量切换星标', self.toggle_star, '切换星标'),
+                                   button('copy', '复制全部路径', self.copy_path, '复制路径')))
+        multi_layout.addWidget(card)
+        multi_layout.addStretch()
+        self.multi_sheet.hide()
+        layout.addWidget(self.multi_sheet, 1)
+
+        # Single-file inspector
         self.sheet = Ui.QWidget()
         sheet = Ui.QVBoxLayout(self.sheet)
-        sheet.setContentsMargins(0, 7, 0, 0)
-        sheet.setSpacing(10)
+        sheet.setContentsMargins(0, 4, 0, 0)
+        sheet.setSpacing(9)
         self.picture = label('')
         self.picture.setAlignment(Qt.AlignCenter)
-        self.picture.setFixedSize(250, 180)
-        self.picture.setStyleSheet('background:#f5f8fa;border-radius:6px;')
+        self.picture.setMinimumHeight(176)
+        self.picture.setMaximumHeight(200)
+        self.picture.setStyleSheet('background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;')
         self.excerpt = Ui.QPlainTextEdit()
         self.excerpt.setReadOnly(True)
-        self.excerpt.setFixedHeight(180)
-        self.excerpt.setStyleSheet('background:#f5f8fa;border:none;font-size:13px;')
+        self.excerpt.setMinimumHeight(176)
+        self.excerpt.setMaximumHeight(200)
+        self.excerpt.setStyleSheet('background:#f1f5f9;border:1px solid #e2e8f0;border-radius:8px;font-size:13px;')
         self.preview_area = Ui.QStackedWidget()
-        self.preview_area.setFixedSize(250, 180)
+        self.preview_area.setMinimumHeight(176)
+        self.preview_area.setMaximumHeight(200)
         self.preview_area.addWidget(self.picture)
         self.preview_area.addWidget(self.excerpt)
-        self.filename = label('',15,bold=True)
-        self.filename.setFixedWidth(248)
+        self.filename = label('', 15, bold=True)
         self.filename.setWordWrap(True)
-        self.filename.setMaximumHeight(65)
+        self.filename.setMaximumHeight(68)
         self.filename.setTextInteractionFlags(Qt.TextSelectableByMouse)
-        self.meta = label('',12,MUTED)
-        self.location = label('',12,MUTED)
-        self.location.setFixedWidth(248)
-        self.open_button = button('external-link','用默认程序打开',self.open_file,'打开')
-        self.reveal_button = button('folder-open','打开所在目录',lambda:self.open_file(folder=True))
+        self.meta = label('', 12, MUTED)
+        self.location = label('', 12, MUTED)
+        self.open_button = button('external-link', '用默认程序打开', self.open_file, '打开')
+        self.reveal_button = button('folder-open', '打开所在目录', lambda: self.open_file(folder=True), '目录')
         for widget in (self.preview_area, self.filename, self.meta, self.location):
             sheet.addWidget(widget)
-        sheet.addLayout(line(self.open_button, self.reveal_button, button('copy','复制路径',self.copy_path),None))
-        sheet.addLayout(line(label('标签',14,bold=True),None,button('plus','管理标签',self.batch_selected)))
+        sheet.addLayout(line(self.open_button, self.reveal_button, button('copy', '复制路径', self.copy_path), None))
+        sheet.addLayout(line(label('标签', 13, bold=True), None, button('plus', '管理标签', self.batch_selected)))
         self.chips = Ui.QListWidget()
         self.chips.setFlow(Ui.QListView.LeftToRight)
         self.chips.setWrapping(True)
-        self.chips.setSpacing(2)
+        self.chips.setSpacing(3)
         self.chips.setResizeMode(Ui.QListView.Adjust)
-        self.chips.setMinimumHeight(50)
-        self.chips.setMaximumHeight(100)
+        self.chips.setMinimumHeight(48)
+        self.chips.setMaximumHeight(104)
         self.chips.setSelectionMode(Ui.QAbstractItemView.NoSelection)
         self.chips.itemClicked.connect(self.detach)
         sheet.addWidget(self.chips)
-        sheet.addWidget(label('备注',14,bold=True))
-        self.dates = label('',12,MUTED)
+        self.dates = label('', 12, ACCENT)
         self.dates.setWordWrap(True)
         sheet.addWidget(self.dates)
         self.ai_button = Ui.QPushButton()
+        self.ai_button.setObjectName('soft')
         self.ai_button.clicked.connect(self.accept_suggestions)
         self.ai_button.hide()
         sheet.addWidget(self.ai_button)
+        sheet.addLayout(line(label('备注', 13, bold=True), None, label('自动保存', 11, MUTED)))
         self.note = Ui.QPlainTextEdit()
         self.note.setMinimumHeight(68)
-        self.note.setPlaceholderText('添加备注')
+        self.note.setPlaceholderText('添加文件备注…')
         self.note_timer = Core.QTimer(self, singleShot=True, interval=450)
         self.note_timer.timeout.connect(self.save_note)
         self.note.textChanged.connect(lambda: self.note_timer.start())
@@ -544,9 +836,12 @@ class Window(Ui.QMainWindow):
         self.folders.addItem(icon('folder-plus'), '打开其他文件夹…')
         self.folders.setCurrentIndex(0)
         self.folders.setToolTip(path)
+        self.refresh_lib_rail()
         self.setWindowTitle('%s · 签屿' % path)
         self.view = 0
+        self.active_folder = ''
         self.find_tag.clear()
+        self.find_folder.clear()
         self.clear_filters()
         self.rebuild()
         self.refresh(initial=True)
@@ -691,7 +986,7 @@ class Window(Ui.QMainWindow):
         self.views.clear()
         for number, symbol in enumerate(['files','star','tag','triangle-alert','folder-open']):
             item = Ui.QListWidgetItem(icon(symbol), '%s     %d' % (VIEWS[number], counts[number]))
-            item.setSizeHint(Core.QSize(155, 36))
+            item.setSizeHint(Core.QSize(155, 31))
             self.views.addItem(item)
         self.views.setCurrentRow(self.view)
         self.views.blockSignals(False)
@@ -702,12 +997,200 @@ class Window(Ui.QMainWindow):
             paths.update('/'.join(parts[:depth]) for depth in range(1,len(parts)+1))
         self.completion_paths.setStringList(sorted(path for path in paths if not any(char.isspace() for char in path)))
         self.tag_counts = Counter(key for row in available for key in row['tags'])
+        self.folder_total, self.folder_counts_map = folder_counts(self.rows)
+        if self.active_folder and self.active_folder not in self.folder_counts_map:
+            self.active_folder = ''
         self.show_tags()
+        self.show_folders()
+        self.show_kinds(available)
+        self.show_time_tree()
         self.new_tag.setEnabled(bool(self.library))
         self.folders.setEnabled(bool(self.library) and not self.worker)
         self.refresh_button.setEnabled(bool(self.library) and not (
             self.worker and self.worker.isInterruptionRequested()))
         self.filter()
+
+    def show_folders(self):
+        if not self.library:
+            self.folder_tree.fill(0, {}, '', '')
+            return
+        self.folder_tree.fill(getattr(self, 'folder_total', 0),
+                              getattr(self, 'folder_counts_map', {}),
+                              self.active_folder,
+                              self.find_folder.text())
+
+    def click_folder(self, item):
+        path = item.data(0, Qt.UserRole)
+        if path is not None:
+            self.select_folder(path)
+
+    def select_folder(self, path):
+        if self.active_folder == path:
+            return
+        self.active_folder = path
+        self.show_folders()
+        self.filter()
+
+    def folder_menu(self, point):
+        if not self.library:
+            return
+        item = self.folder_tree.itemAt(point)
+        if not item:
+            return
+        path = item.data(0, Qt.UserRole)
+        menu = Ui.QMenu(self)
+        menu.addAction('查看全部目录', lambda: self.select_folder(''))
+        if path and path != '.':
+            idle = not self.worker and not self.tool_job.current
+            menu.addAction(icon('refresh-cw'), '刷新此目录',
+                           lambda: self.refresh(scopes=[path])).setEnabled(idle)
+            menu.addAction(icon('folder-open'), '打开所在目录',
+                           lambda: Gui.QDesktopServices.openUrl(
+                               Core.QUrl.fromLocalFile(str(self.library.root / path))))
+        menu.exec_(self.folder_tree.viewport().mapToGlobal(point))
+        menu.deleteLater()
+
+    def show_kinds(self, available=None):
+        if available is None:
+            available = [row for row in self.rows if not row['missing']]
+        counts = Counter(row['kind'] for row in available)
+        entries = [
+            ('全部类型', len(available), 'files', ACCENT),
+            ('文档', counts['文档'], 'file-text', '#3874cd'),
+            ('图片', counts['图片'], 'image', '#8058bd'),
+            ('视频', counts['视频'], 'video', '#b74f8c'),
+            ('音频', counts['音频'], 'music', '#268490'),
+            ('压缩包', counts['压缩包'], 'archive', '#ae6919'),
+            ('其他', counts['其他'], 'file', MUTED),
+        ]
+        self.kind_list.blockSignals(True)
+        self.kind_list.clear()
+        for name, total, symbol, tint in entries:
+            item = Ui.QListWidgetItem(icon(symbol, tint), '%s     %d' % (name, total))
+            item.setSizeHint(Core.QSize(155, 32))
+            self.kind_list.addItem(item)
+        self.kind_list.setCurrentRow(self.kind.currentIndex())
+        self.kind_list.blockSignals(False)
+
+    def on_kind_list(self, row):
+        if row >= 0 and row != self.kind.currentIndex():
+            self.kind.setCurrentIndex(row)
+
+    def on_kind_combo(self, index):
+        if self.kind_list.count() > index and self.kind_list.currentRow() != index:
+            self.kind_list.blockSignals(True)
+            self.kind_list.setCurrentRow(index)
+            self.kind_list.blockSignals(False)
+        self.filter()
+
+    def on_days_list(self, row):
+        if row >= 0 and row != self.days.currentIndex():
+            self.days.setCurrentIndex(row)
+
+    def on_days_combo(self, index):
+        if self.days_list.count() > index and self.days_list.currentRow() != index:
+            self.days_list.blockSignals(True)
+            self.days_list.setCurrentRow(index)
+            self.days_list.blockSignals(False)
+        self.filter()
+
+    def show_time_tree(self):
+        self.time_tree.clear()
+        if not self.library:
+            return
+        years = {}
+        for key, tag in self.tags.items():
+            span = time_field(tag)
+            if not span:
+                continue
+            count = self.tag_counts.get(key, 0)
+            year = span[0][:4]
+            month = span[0][:7] if span[0][:7] == span[1][:7] else None
+            bucket = years.setdefault(year, [0, Counter()])
+            bucket[0] += count
+            if month:
+                bucket[1][month] += count
+        root_all = Ui.QTreeWidgetItem(self.time_tree.invisibleRootItem(), ['全部业务时间'])
+        root_all.setIcon(0, icon('calendar', ACCENT if not self.period else MUTED))
+        root_all.setData(0, Qt.UserRole, None)
+        root_all.setSelected(not self.period)
+        for year in sorted(years, reverse=True):
+            total, months = years[year]
+            y_span = date_span(year)
+            y_item = Ui.QTreeWidgetItem(self.time_tree.invisibleRootItem(), ['%s 年    %d' % (year, total)])
+            y_item.setIcon(0, icon('calendar', ACCENT if self.period == y_span else MUTED))
+            y_item.setData(0, Qt.UserRole, y_span)
+            y_item.setSelected(self.period == y_span)
+            for month in sorted(months, reverse=True):
+                m_span = date_span(month)
+                m_item = Ui.QTreeWidgetItem(y_item, ['%s    %d' % (month, months[month])])
+                m_item.setData(0, Qt.UserRole, m_span)
+                m_item.setSelected(self.period == m_span)
+
+    def click_time_node(self, item):
+        period = item.data(0, Qt.UserRole)
+        self.period = period
+        self.time_button.setText('时间标签 ✓' if period else '时间标签')
+        self.time_button.setToolTip((' 至 '.join(period or ())) +
+                                    (' · 含跨越标签' if period and self.period_overlap else ''))
+        self.show_time_tree()
+        self.filter()
+
+    def update_filter_pills(self):
+        while self.filter_pills.count():
+            item = self.filter_pills.takeAt(0)
+            if item.widget():
+                item.widget().deleteLater()
+        chips = []
+        if self.active_folder:
+            label_text = '根目录' if self.active_folder == '.' else self.active_folder
+            chips.append(('目录: ' + label_text, lambda: self.select_folder('')))
+        if self.kind.currentIndex():
+            chips.append(('类型: ' + self.kind.currentText(), lambda: self.kind.setCurrentIndex(0)))
+        if self.days.currentIndex():
+            chips.append((self.days.currentText(), lambda: self.days.setCurrentIndex(0)))
+        if self.period:
+            span_text = self.period[0] if self.period[0] == self.period[1] else '%s ~ %s' % self.period
+            def clear_period():
+                self.period = None
+                self.period_overlap = False
+                self.time_button.setText('时间标签')
+                self.time_button.setToolTip('')
+                self.show_time_tree()
+                self.filter()
+            chips.append(('时间: ' + span_text, clear_period))
+        if self.numeric:
+            def clear_num():
+                self.numeric = None
+                self.number_button.setText('数字标签')
+                self.number_button.setToolTip('')
+                self.filter()
+            chips.append(('数字: %s~%s' % self.numeric, clear_num))
+        if self.tag_expression:
+            def clear_expr():
+                self.tag_expression = None
+                self.filters.clear()
+                self.show_tags()
+                self.filter()
+            chips.append(('高级标签筛选', clear_expr))
+        else:
+            for key in sorted(self.filters)[:4]:
+                if key in self.tags:
+                    def remove_one(k=key):
+                        self.filters.discard(k)
+                        self.show_tags()
+                        self.filter()
+                    chips.append((self.tags[key]['name'], remove_one))
+            if len(self.filters) > 4:
+                chips.append(('+%d 标签' % (len(self.filters) - 4), lambda: self.clear_filters()))
+        for text, action in chips:
+            pill = Ui.QPushButton(text + '  ×')
+            pill.setObjectName('filter_chip')
+            pill.setCursor(Qt.PointingHandCursor)
+            pill.clicked.connect(lambda checked=False, cb=action: cb())
+            self.filter_pills.addWidget(pill)
+        has_any = bool(chips or self.search.text().strip() or self.only_ids is not None)
+        self.clear.setVisible(has_any)
 
     def tag_options_menu(self):
         menu = Ui.QMenu(self)
@@ -747,9 +1230,11 @@ class Window(Ui.QMainWindow):
     def change_view(self, number):
         self.only_ids = None
         self.view = number
+        self.active_folder = ''
         self.filters.clear()
         self.tag_expression = None
         self.show_tags()
+        self.show_folders()
         self.filter()
 
     def toggle_tag(self, item):
@@ -923,6 +1408,7 @@ class Window(Ui.QMainWindow):
             self.time_button.setText('时间标签 ✓' if period else '时间标签')
             self.time_button.setToolTip((' 至 '.join(period or ())) +
                                         (' · 含跨越标签' if period and self.period_overlap else ''))
+            self.show_time_tree()
             self.filter()
             break
         dialog.deleteLater()
@@ -985,6 +1471,7 @@ class Window(Ui.QMainWindow):
         self.period_overlap = False
         self.numeric = None
         self.tag_expression = None
+        self.active_folder = ''
         self.time_button.setText('时间标签')
         self.time_button.setToolTip('')
         self.number_button.setText('数字标签')
@@ -995,6 +1482,8 @@ class Window(Ui.QMainWindow):
         self.kind.setCurrentIndex(0)
         self.days.setCurrentIndex(0)
         self.show_tags()
+        self.show_folders()
+        self.show_time_tree()
         self.filter()
 
     def selected(self):
@@ -1018,6 +1507,7 @@ class Window(Ui.QMainWindow):
         tag_expression = self.tag_expression
         numeric = self.numeric
         period_overlap = self.period_overlap
+        folder = self.active_folder
         if view==4:
             subset = {key:index for index,key in enumerate(self.library.option('opened',[]))}
         words, _ = split_query(query)
@@ -1027,7 +1517,7 @@ class Window(Ui.QMainWindow):
             hits = search_documents(database,words,stop) if database else None
             rows = []
             for row in filter_files(source,tags,view,selected,match_all,query,kind,days,hits,stop,period,
-                                    tag_expression,numeric,period_overlap):
+                                    tag_expression,numeric,period_overlap,folder):
                 if subset is None or row['id'] in subset:
                     rows.append(row)
             if subset is not None:
@@ -1071,9 +1561,10 @@ class Window(Ui.QMainWindow):
                          '  ·  ' + names if names else '')
         if self.numeric:
             names += ('  ·  数字 %s 至 %s' % self.numeric)
-        self.active_tags.setVisible(bool(names))
         self.active_tags.setText(names)
         self.active_tags.setToolTip(names)
+        self.active_tags.setVisible(False)
+        self.update_filter_pills()
         preserved = Core.QItemSelection()
         if selected:
             first = None
@@ -1125,17 +1616,24 @@ class Window(Ui.QMainWindow):
         self.star.setEnabled(bool(chosen))
         filled = bool(chosen) and all(row['starred'] for row in chosen)
         self.star.setIcon(icon('star', '#df9418' if filled else MUTED, filled))
-        self.hint.setVisible(len(chosen) != 1)
+        self.hint.setVisible(len(chosen) == 0)
+        self.multi_sheet.setVisible(len(chosen) > 1)
         if len(chosen) != 1:
             self.sheet.hide()
-            self.hint.setText('已选择 %d 个文件' % len(chosen) if chosen else '未选择文件')
+            if len(chosen) > 1:
+                total_bytes = sum(row['size'] for row in chosen)
+                shared = set.intersection(*(set(row['tags']) for row in chosen)) if chosen else set()
+                self.multi_title.setText('已选择 %d 个文件' % len(chosen))
+                self.multi_meta.setText('总大小 %s · 共有 %d 个标签' % (file_size(total_bytes), len(shared)))
+            else:
+                self.hint.setText('选择文件查看预览与标签')
             return
         row = chosen[0]
         self.filename.setText(row['name'])
         self.filename.setToolTip(row['name'])
         self.meta.setText('%s  ·  %s  ·  %s' % (row['kind'], file_size(row['size']), modified(row)))
         path = self.library.root / row['path']
-        self.location.setText(self.location.fontMetrics().elidedText(str(path.parent), Qt.ElideMiddle, 246))
+        self.location.setText(self.location.fontMetrics().elidedText(str(path.parent), Qt.ElideMiddle, 260))
         self.location.setToolTip(str(path))
         self.open_button.setEnabled(not row['missing'])
         self.reveal_button.setEnabled(not row['missing'])
@@ -1498,6 +1996,7 @@ class Window(Ui.QMainWindow):
                 row['starred'] = int(star)
         if add or remove:
             self.show_tags()
+            self.show_time_tree()
         for number in (1,2):
             self.views.item(number).setText('%s     %d' % (VIEWS[number],self.counts[number]))
         if self.filters or self.view in (1,2) or self.search.text() or self.query_job.current:
@@ -2385,7 +2884,7 @@ class Window(Ui.QMainWindow):
                            options=[combo.currentIndex() for combo in (self.kind,self.days,self.sort,self.logic)],
                            fulltext=self.fulltext,period=list(self.period) if self.period else None,
                            period_overlap=self.period_overlap,numeric=list(self.numeric) if self.numeric else None,
-                           tag_expression=self.tag_expression)
+                           tag_expression=self.tag_expression,folder=self.active_folder)
         self.library.configure('filters', saved)
         self.smart_folders()
         self.cloud.changed()
@@ -2403,13 +2902,24 @@ class Window(Ui.QMainWindow):
         self.number_button.setToolTip(' 至 '.join(map(str,self.numeric or ())))
         self.only_ids = None
         self.views.setCurrentRow(state['view'])
+        self.active_folder = state.get('folder', '')
         self.filters = set(state['tags']) & self.tags.keys()
         self.search.setText(state['query'])
         for combo, number in zip((self.kind,self.days,self.sort,self.logic),state['options']):
             combo.blockSignals(True)
             combo.setCurrentIndex(number)
             combo.blockSignals(False)
+        if self.kind_list.count() > self.kind.currentIndex():
+            self.kind_list.blockSignals(True)
+            self.kind_list.setCurrentRow(self.kind.currentIndex())
+            self.kind_list.blockSignals(False)
+        if self.days_list.count() > self.days.currentIndex():
+            self.days_list.blockSignals(True)
+            self.days_list.setCurrentRow(self.days.currentIndex())
+            self.days_list.blockSignals(False)
         self.show_tags()
+        self.show_folders()
+        self.show_time_tree()
         self.set_fulltext(state['fulltext'])
 
     def remove_filter(self):
@@ -2444,7 +2954,7 @@ class Window(Ui.QMainWindow):
         grid = menu.addAction('缩略图视图')
         grid.setCheckable(True)
         grid.setChecked(self.listing.viewMode() == Ui.QListView.IconMode)
-        grid.toggled.connect(self.listing.grid)
+        grid.toggled.connect(self.set_view_mode)
         idle = not self.worker and not self.tool_job.current
         menu.addAction(icon('refresh-cw'),'刷新子目录…', self.refresh_folder).setEnabled(idle)
         menu.addAction('后台任务与状态…', self.task_center)

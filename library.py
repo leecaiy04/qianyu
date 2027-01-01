@@ -886,9 +886,27 @@ def match_tag_expression(keys, expression):
     return all(values)
 
 
+def folder_counts(rows):
+    """Return total non-missing file count and recursive counts per relative folder path."""
+    counts = Counter()
+    total = 0
+    for row in rows:
+        if row['missing']:
+            continue
+        total += 1
+        parent = row['path'].rpartition('/')[0]
+        if not parent:
+            counts['.'] += 1
+            continue
+        parts = parent.split('/')
+        for depth in range(1, len(parts) + 1):
+            counts['/'.join(parts[:depth])] += 1
+    return total, counts
+
+
 def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', kind='', days=0,
                  hits=None, stop=lambda:False, period=None, tag_expression=None,
-                 numeric=None, period_overlap=False):
+                 numeric=None, period_overlap=False, folder=''):
     selected = selected or set()
     words, branches = split_query(query)
     conditions = []
@@ -910,6 +928,7 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
             conditions.append((matching,excluded))
     since = (time.time() - days * 86400) * 1e9
     names = {key: (tag['name'] + ' ' + tag['aliases']).casefold() for key, tag in tags.items()}
+    folder_prefix = (folder + '/') if folder and folder != '.' else ''
     for number, row in enumerate(rows):
         if number % 256 == 0 and stop():
             return
@@ -918,6 +937,12 @@ def filter_files(rows, tags, view=0, selected=None, match_all=True, query='', ki
             continue
         if (view == 1 and not row['starred']) or (view == 2 and keys):
             continue
+        if folder:
+            if folder == '.':
+                if '/' in row['path']:
+                    continue
+            elif not row['path'].startswith(folder_prefix):
+                continue
         if (kind and row['kind'] != kind) or (days and row['modified'] < since):
             continue
         if tag_expression and not match_tag_expression(keys,tag_expression):

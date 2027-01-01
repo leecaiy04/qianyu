@@ -1,0 +1,1077 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>签屿 · TagLyst 风格界面重设计</title>
+  <style>
+    :root {
+      --q-accent: #0d8a7a;
+      --q-accent-hover: #0a7265;
+      --q-accent-soft: rgba(13, 138, 122, 0.12);
+      --q-accent-border: rgba(13, 138, 122, 0.30);
+      --q-radius: 10px;
+      --q-font: var(--font-sans, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: transparent;
+      font-family: var(--q-font);
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .wrap {
+      width: 100%;
+      margin: 0 auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    /* Interactive App Window Frame */
+    .app-frame {
+      --rail-bg: #171d24;
+      --rail-ink: #9aa7b6;
+      --rail-hover: rgba(255, 255, 255, 0.09);
+      --rail-active: rgba(13, 138, 122, 0.24);
+      --side-bg: #f6f8fa;
+      --main-bg: #ffffff;
+      --detail-bg: #fafbfc;
+      --card-bg: #ffffff;
+      --subtle-bg: #f1f5f9;
+      --hover-bg: #eef3f7;
+      --selected-bg: #e6f5f2;
+      --ink: #1e293b;
+      --ink-2: #475569;
+      --muted: #64748b;
+      --line: #e2e8f0;
+      --soft-line: #edf2f7;
+      --input-bg: #ffffff;
+      --shadow: 0 10px 28px rgba(15, 23, 42, 0.14);
+
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      background: var(--main-bg);
+      color: var(--ink);
+      box-shadow: var(--shadow);
+    }
+
+    .app-frame.dark {
+      --rail-bg: #11151a;
+      --rail-ink: #8b98a8;
+      --rail-hover: rgba(255, 255, 255, 0.08);
+      --rail-active: rgba(45, 212, 191, 0.18);
+      --side-bg: #181c22;
+      --main-bg: #1f242c;
+      --detail-bg: #1a1f26;
+      --card-bg: #252b34;
+      --subtle-bg: #282f39;
+      --hover-bg: #2b333f;
+      --selected-bg: rgba(13, 138, 122, 0.22);
+      --ink: #e6edf3;
+      --ink-2: #b3becb;
+      --muted: #8b97a6;
+      --line: #303742;
+      --soft-line: #282f38;
+      --input-bg: #262c35;
+      --shadow: 0 14px 36px rgba(0, 0, 0, 0.36);
+    }
+
+    /* Window Chrome */
+    .chrome {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      height: 36px;
+      padding: 0 12px;
+      background: var(--side-bg);
+      border-bottom: 1px solid var(--line);
+      font-size: 11px;
+      color: var(--muted);
+    }
+    .chrome-left { display: flex; align-items: center; gap: 7px; }
+    .dots { display: flex; gap: 5px; }
+    .dots span { width: 9px; height: 9px; border-radius: 50%; background: #cbd5e1; }
+    .dots span:nth-child(1) { background: #ef6b6b; }
+    .dots span:nth-child(2) { background: #f2bc57; }
+    .dots span:nth-child(3) { background: #52c07a; }
+    .chrome-title { font-weight: 600; color: var(--ink-2); }
+    .chrome-right { display: flex; align-items: center; gap: 6px; }
+    .chrome-pill {
+      padding: 2px 8px;
+      border-radius: 99px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-size: 10px;
+      cursor: pointer;
+    }
+    .chrome-pill.active {
+      border-color: var(--q-accent-border);
+      background: var(--q-accent-soft);
+      color: var(--q-accent);
+      font-weight: 600;
+    }
+
+    /* 4-Column Shell */
+    .shell {
+      display: grid;
+      grid-template-columns: 44px 176px minmax(0, 1fr) 190px;
+      min-height: 516px;
+    }
+
+    /* 1. Far-left Library Icon Rail */
+    .nav-rail {
+      background: var(--rail-bg);
+      color: var(--rail-ink);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 0;
+      gap: 8px;
+      border-right: 1px solid rgba(255, 255, 255, 0.06);
+    }
+    .brand-sq {
+      width: 32px;
+      height: 32px;
+      border-radius: 9px;
+      background: linear-gradient(135deg, #10a38f, #097366);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 14px;
+      margin-bottom: 4px;
+    }
+    .rail-sep { width: 22px; height: 1px; background: rgba(255, 255, 255, 0.12); margin: 2px 0; }
+    .lib-btn {
+      position: relative;
+      width: 32px;
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: rgba(255, 255, 255, 0.07);
+      color: #e2e8f0;
+      font-weight: 700;
+      font-size: 12px;
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      transition: all 0.15s ease;
+    }
+    .lib-btn:hover { background: var(--rail-hover); }
+    .lib-btn.active {
+      border-color: rgba(45, 212, 191, 0.55);
+      box-shadow: 0 0 0 2px rgba(13, 138, 122, 0.25);
+    }
+    .lib-btn.active::before {
+      content: "";
+      position: absolute;
+      left: -8px;
+      top: 7px;
+      bottom: 7px;
+      width: 3px;
+      border-radius: 0 3px 3px 0;
+      background: #2dd4bf;
+    }
+    .lib-btn.c-teal { background: rgba(13, 138, 122, 0.28); color: #5eead4; }
+    .lib-btn.c-blue { background: rgba(50, 102, 189, 0.28); color: #93c5fd; }
+    .lib-btn.c-amber { background: rgba(184, 99, 20, 0.28); color: #fcd34d; }
+    .rail-util {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      border: 0;
+      background: transparent;
+      color: var(--rail-ink);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-size: 14px;
+    }
+    .rail-util:hover { background: var(--rail-hover); color: #fff; }
+    .rail-spacer { flex: 1; }
+
+    /* 2. Multi-Dimension Sidebar */
+    .sidebar {
+      background: var(--side-bg);
+      border-right: 1px solid var(--line);
+      padding: 10px 9px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+    .lib-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 7px;
+      border-radius: 7px;
+      background: var(--card-bg);
+      border: 1px solid var(--line);
+    }
+    .lib-head strong { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .lib-head span { font-size: 10px; color: var(--muted); }
+
+    .quick-views { display: flex; flex-direction: column; gap: 2px; }
+    .q-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 5px 7px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      color: var(--ink-2);
+      cursor: pointer;
+      border: 0;
+      background: transparent;
+      width: 100%;
+      text-align: left;
+    }
+    .q-item:hover { background: var(--hover-bg); }
+    .q-item.active { background: var(--selected-bg); color: var(--q-accent); font-weight: 600; }
+    .q-badge {
+      font-size: 10px;
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: var(--subtle-bg);
+      color: var(--muted);
+    }
+    .q-item.active .q-badge { background: rgba(13, 138, 122, 0.16); color: var(--q-accent); }
+
+    /* TagLyst 4-Dimension Segmented Tabs */
+    .dim-tabs {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 2px;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--subtle-bg);
+      border: 1px solid var(--line);
+    }
+    .dim-tab {
+      border: 0;
+      border-radius: 5px;
+      padding: 4px 2px;
+      font-size: 11px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      font-weight: 500;
+    }
+    .dim-tab.active {
+      background: var(--card-bg);
+      color: var(--q-accent);
+      font-weight: 700;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+
+    .mini-search {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--input-bg);
+      color: var(--muted);
+      font-size: 11px;
+    }
+    .mini-search input {
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--ink);
+      width: 100%;
+      font-size: 11px;
+    }
+
+    .dim-body {
+      flex: 1;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 3px;
+    }
+    .group-title {
+      font-size: 10px;
+      font-weight: 700;
+      color: var(--muted);
+      padding: 5px 5px 2px;
+      letter-spacing: 0.03em;
+      display: flex;
+      justify-content: space-between;
+    }
+    .tree-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 4px 6px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 11.5px;
+      color: var(--ink-2);
+    }
+    .tree-row:hover { background: var(--hover-bg); }
+    .tree-row.active { background: var(--selected-bg); color: var(--q-accent); font-weight: 600; }
+    .tree-row .cnt { margin-left: auto; font-size: 10px; color: var(--muted); }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex: 0 0 auto; }
+    .indent { padding-left: 18px; }
+
+    .logic-foot {
+      display: flex;
+      gap: 4px;
+      padding-top: 6px;
+      border-top: 1px solid var(--line);
+    }
+    .logic-btn {
+      flex: 1;
+      padding: 4px 6px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .logic-btn.active {
+      border-color: var(--q-accent-border);
+      background: var(--q-accent-soft);
+      color: var(--q-accent);
+      font-weight: 600;
+    }
+
+    /* 3. Center Main Workspace */
+    .main {
+      background: var(--main-bg);
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+    .topbar {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 12px 8px;
+      border-bottom: 1px solid var(--soft-line);
+    }
+    .search-bar {
+      flex: 1;
+      min-width: 0;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 9px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--input-bg);
+    }
+    .search-bar input {
+      border: 0;
+      outline: 0;
+      background: transparent;
+      color: var(--ink);
+      font-size: 11.5px;
+      width: 100%;
+    }
+    .view-switch {
+      display: flex;
+      padding: 2px;
+      border-radius: 7px;
+      background: var(--subtle-bg);
+      border: 1px solid var(--line);
+      gap: 2px;
+    }
+    .v-btn {
+      border: 0;
+      border-radius: 5px;
+      padding: 3px 7px;
+      font-size: 11px;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+    }
+    .v-btn.active {
+      background: var(--card-bg);
+      color: var(--q-accent);
+      font-weight: 700;
+      box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+    }
+    .icon-btn {
+      width: 26px;
+      height: 26px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      cursor: pointer;
+      display: grid;
+      place-items: center;
+      font-size: 12px;
+    }
+    .icon-btn:hover { background: var(--hover-bg); }
+
+    .subbar {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      padding: 7px 12px;
+      border-bottom: 1px solid var(--soft-line);
+    }
+    .sub-title { font-size: 13px; font-weight: 700; margin-right: 4px; }
+    .sub-count {
+      font-size: 10.5px;
+      color: var(--muted);
+      padding: 1px 6px;
+      border-radius: 99px;
+      background: var(--subtle-bg);
+    }
+    .filter-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 2px 7px;
+      border-radius: 99px;
+      font-size: 10.5px;
+      background: var(--q-accent-soft);
+      color: var(--q-accent);
+      border: 1px solid var(--q-accent-border);
+      cursor: pointer;
+    }
+    .clear-pill {
+      margin-left: auto;
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      font-size: 10.5px;
+      cursor: pointer;
+    }
+    .clear-pill:hover { color: var(--ink); }
+
+    /* File List & Card Grid */
+    .files-wrap {
+      flex: 1;
+      overflow-y: auto;
+      padding: 6px 10px 8px;
+    }
+    .file-list { display: flex; flex-direction: column; gap: 3px; }
+    .file-row {
+      display: grid;
+      grid-template-columns: 30px minmax(0, 1fr) auto 18px;
+      align-items: center;
+      gap: 8px;
+      padding: 7px 8px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      cursor: pointer;
+      transition: background 0.12s ease;
+    }
+    .file-row:hover { background: var(--hover-bg); }
+    .file-row.selected {
+      background: var(--selected-bg);
+      border-color: var(--q-accent-border);
+    }
+    .ftype-tile {
+      width: 30px;
+      height: 30px;
+      border-radius: 7px;
+      display: grid;
+      place-items: center;
+      font-size: 9px;
+      font-weight: 800;
+      letter-spacing: 0.02em;
+    }
+    .f-meta { min-width: 0; }
+    .f-name {
+      font-size: 12px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .f-sub {
+      font-size: 10px;
+      color: var(--muted);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    .f-tags { display: flex; gap: 3px; flex-wrap: nowrap; }
+    .tag-pill {
+      padding: 1.5px 6px;
+      border-radius: 5px;
+      font-size: 10px;
+      font-weight: 500;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .star-mark { font-size: 12px; color: #cbd5e1; text-align: center; }
+    .star-mark.on { color: #e59a1a; }
+
+    /* TagLyst Card Grid */
+    .file-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .file-card {
+      border: 1px solid var(--line);
+      border-radius: 9px;
+      overflow: hidden;
+      background: var(--card-bg);
+      cursor: pointer;
+      transition: all 0.14s ease;
+    }
+    .file-card:hover { border-color: var(--q-accent-border); transform: translateY(-1px); }
+    .file-card.selected {
+      border-color: var(--q-accent);
+      box-shadow: 0 0 0 2px var(--q-accent-soft);
+    }
+    .card-cover {
+      height: 70px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      position: relative;
+      font-weight: 800;
+      font-size: 12px;
+      letter-spacing: 0.05em;
+    }
+    .card-cover .card-star { position: absolute; right: 7px; top: 5px; font-size: 12px; }
+    .card-body { padding: 7px 8px 8px; }
+    .card-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      margin-bottom: 4px;
+    }
+    .card-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-top: 5px;
+      font-size: 9.5px;
+      color: var(--muted);
+    }
+
+    .rail-util svg, .icon-btn svg, .mini-search svg, .search-bar svg, .btn-sm svg {
+      width: 14px;
+      height: 14px;
+      flex: 0 0 auto;
+      display: block;
+    }
+    .batch-bar {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      padding: 7px 10px;
+      border-top: 1px solid var(--line);
+      background: var(--side-bg);
+      font-size: 11px;
+    }
+    .scope-pill {
+      padding: 3px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-size: 10.5px;
+      white-space: nowrap;
+    }
+    .btn-sm {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 4px 7px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      background: var(--card-bg);
+      color: var(--ink-2);
+      font-size: 10.5px;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn-sm.primary {
+      border-color: var(--q-accent);
+      background: var(--q-accent);
+      color: #fff;
+      font-weight: 600;
+    }
+
+    /* 4. Right Inspector */
+    .inspector {
+      background: var(--detail-bg);
+      border-left: 1px solid var(--line);
+      padding: 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 0;
+    }
+    .insp-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .preview-box {
+      height: 104px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      padding: 8px;
+      text-align: center;
+    }
+    .preview-ext {
+      font-size: 15px;
+      font-weight: 800;
+      letter-spacing: 0.04em;
+    }
+    .preview-hint { font-size: 10px; color: var(--muted); }
+    .insp-name { font-size: 12px; font-weight: 700; line-height: 1.35; overflow-wrap: anywhere; }
+    .insp-meta { font-size: 10px; color: var(--muted); }
+    .insp-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+    .insp-sec-title {
+      font-size: 10.5px;
+      font-weight: 700;
+      color: var(--muted);
+      margin-bottom: 4px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .chip-wrap { display: flex; flex-wrap: wrap; gap: 4px; }
+    .note-card {
+      padding: 7px;
+      border-radius: 7px;
+      border: 1px solid var(--line);
+      background: var(--input-bg);
+      color: var(--ink-2);
+      font-size: 11px;
+      min-height: 54px;
+    }
+
+    /* Semantic Tag Colors */
+    .c-green { color: #0f766e; background: rgba(15, 118, 110, 0.12); border-color: rgba(15, 118, 110, 0.22); }
+    .c-blue { color: #2563eb; background: rgba(37, 99, 235, 0.12); border-color: rgba(37, 99, 235, 0.22); }
+    .c-orange { color: #c2650c; background: rgba(194, 101, 12, 0.12); border-color: rgba(194, 101, 12, 0.22); }
+    .c-purple { color: #7c3aed; background: rgba(124, 58, 237, 0.12); border-color: rgba(124, 58, 237, 0.22); }
+    .c-red { color: #dc2626; background: rgba(220, 38, 38, 0.12); border-color: rgba(220, 38, 38, 0.22); }
+    .app-frame.dark .c-green { color: #5eead4; background: rgba(45, 212, 191, 0.16); border-color: rgba(45, 212, 191, 0.28); }
+    .app-frame.dark .c-blue { color: #93c5fd; background: rgba(96, 165, 250, 0.16); border-color: rgba(96, 165, 250, 0.28); }
+    .app-frame.dark .c-orange { color: #fdba74; background: rgba(251, 146, 60, 0.16); border-color: rgba(251, 146, 60, 0.28); }
+    .app-frame.dark .c-purple { color: #c4b5fd; background: rgba(167, 139, 250, 0.16); border-color: rgba(167, 139, 250, 0.28); }
+    .app-frame.dark .c-red { color: #fca5a5; background: rgba(248, 113, 113, 0.16); border-color: rgba(248, 113, 113, 0.28); }
+
+    /* Bottom Architecture Highlights */
+    .highlights {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 8px;
+    }
+    .hl-card {
+      padding: 10px 11px;
+      border-radius: var(--radius, 8px);
+      border: 1px solid var(--border, #e2e8f0);
+      background: var(--card, rgba(128, 128, 128, 0.06));
+    }
+    .hl-card strong {
+      display: block;
+      font-size: 12px;
+      margin-bottom: 3px;
+      color: var(--foreground, inherit);
+    }
+    .hl-card p {
+      margin: 0;
+      font-size: 11px;
+      color: var(--muted-foreground, var(--muted, #64748b));
+    }
+
+    @media (max-width: 680px) {
+      .shell { grid-template-columns: 44px 175px minmax(0, 1fr); }
+      .inspector { display: none; }
+      .highlights { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="app-frame" id="app">
+      <div class="chrome">
+        <div class="chrome-left">
+          <div class="dots"><span></span><span></span><span></span></div>
+          <span class="chrome-title" id="winTitle">签屿 · 工作资料库（TagLyst 风格四区重构）</span>
+        </div>
+        <div class="chrome-right">
+          <button class="chrome-pill active" id="btnLight">浅色</button>
+          <button class="chrome-pill" id="btnDark">深色</button>
+        </div>
+      </div>
+
+      <div class="shell">
+        <!-- 1. Library Icon Rail -->
+        <aside class="nav-rail">
+          <div class="brand-sq" title="签屿">签</div>
+          <div class="rail-sep"></div>
+          <button class="lib-btn c-teal active" data-lib="工作资料" title="工作资料">工</button>
+          <button class="lib-btn c-blue" data-lib="项目归档" title="项目归档">项</button>
+          <button class="lib-btn c-amber" data-lib="设计素材" title="设计素材">素</button>
+          <button class="rail-util" title="打开新资料库"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 12h14"/><path d="M12 5v14"/></svg></button>
+          <div class="rail-spacer"></div>
+          <button class="rail-util" id="railTheme" title="切换深浅色"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg></button>
+          <button class="rail-util" title="后台任务中心"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/></svg></button>
+          <button class="rail-util" title="帮助教程 (F1)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><path d="M12 17h.01"/></svg></button>
+        </aside>
+
+        <!-- 2. Multi-Dimension Navigation & Filter Sidebar -->
+        <aside class="sidebar">
+          <div class="lib-head">
+            <strong id="libName">工作资料</strong>
+            <span>6 份</span>
+          </div>
+
+          <div class="quick-views">
+            <button class="q-item active" data-qview="all"><span>全部文件</span><span class="q-badge">6</span></button>
+            <button class="q-item" data-qview="star"><span>我的星标</span><span class="q-badge">3</span></button>
+            <button class="q-item" data-qview="untagged"><span>未贴标签</span><span class="q-badge">1</span></button>
+          </div>
+
+          <div class="dim-tabs" role="tablist">
+            <button class="dim-tab active" data-dim="tags">标签</button>
+            <button class="dim-tab" data-dim="folders">目录</button>
+            <button class="dim-tab" data-dim="types">类型</button>
+            <button class="dim-tab" data-dim="time">时间</button>
+          </div>
+
+          <div class="mini-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+            <input id="dimSearch" placeholder="筛选标签 / 目录…">
+          </div>
+
+          <div class="dim-body" id="dimBody"></div>
+
+          <div class="logic-foot">
+            <button class="logic-btn active" id="logicAnd">且 (AND)</button>
+            <button class="logic-btn" id="logicOr">或 (OR)</button>
+          </div>
+        </aside>
+
+        <!-- 3. Center Main File Workspace -->
+        <main class="main">
+          <div class="topbar">
+            <div class="search-bar">
+              <svg style="color:var(--muted)" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <input id="mainSearch" placeholder="搜索文件名、路径、tag:标签…">
+            </div>
+            <div class="view-switch">
+              <button class="v-btn active" id="vList">列表</button>
+              <button class="v-btn" id="vGrid">卡片</button>
+            </div>
+            <button class="icon-btn" title="刷新资料库 (F5)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/></svg></button>
+            <button class="icon-btn" title="更多操作"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg></button>
+          </div>
+
+          <div class="subbar" id="subbar"></div>
+
+          <div class="files-wrap" id="filesWrap"></div>
+
+          <div class="batch-bar">
+            <span class="scope-pill" id="scopePill">已选 1 项</span>
+            <button class="btn-sm">★ 星标</button>
+            <span style="flex:1"></span>
+            <button class="btn-sm">AI 推荐</button>
+            <button class="btn-sm primary">批量整理</button>
+          </div>
+        </main>
+
+        <!-- 4. Right Preview & Detail Inspector -->
+        <aside class="inspector" id="inspector"></aside>
+      </div>
+    </div>
+
+    <div class="highlights">
+      <div class="hl-card">
+        <strong>1. 左侧双栏架构</strong>
+        <p>最左侧为独立资料库图标条与深浅色/任务入口；内侧集成「标签 / 目录 / 类型 / 时间」四维切换。</p>
+      </div>
+      <div class="hl-card">
+        <strong>2. 新增目录与时间树</strong>
+        <p>直接按相对目录层级浏览与筛选文件，并与标签、类型、业务年月时间树自由叠加。</p>
+      </div>
+      <div class="hl-card">
+        <strong>3. 顶部直切卡片视图</strong>
+        <p>列表/卡片切换提升至主工具栏；卡片模式呈现扩展名封面、彩色标签胶囊与星标状态。</p>
+      </div>
+      <div class="hl-card">
+        <strong>4. 增强右侧详情栏</strong>
+        <p>单选展示高清预览、标签增删与备注；多选展示总大小、共有标签与一键批量动作。</p>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const FILES = [
+      { id: 1, name: "2025年中央预算内投资申报书.docx", folder: "专项债/2025", kind: "文档", ext: "DOCX", size: "2.4 MB", date: "2025-12-03", year: "2025", star: true, tags: ["项目资金", "申报"], colors: ["green", "blue"], note: "已汇总各部门附件，待最终核稿。" },
+      { id: 2, name: "项目初步设计审查意见（定稿）.pdf", folder: "项目A/批复", kind: "文档", ext: "PDF", size: "5.8 MB", date: "2025-11-28", year: "2025", star: true, tags: ["初步设计", "定稿"], colors: ["blue", "orange"], note: "专家评审通过版，附签字页扫描件。" },
+      { id: 3, name: "园区总平面规划效果图.png", folder: "项目A/图纸", kind: "图片", ext: "PNG", size: "8.1 MB", date: "2025-11-22", year: "2025", star: false, tags: ["规划图", "定稿"], colors: ["purple", "orange"], note: "1:500 高清渲染底图。" },
+      { id: 4, name: "月度专项资金台账-第11期.xlsx", folder: "专项债/台账", kind: "文档", ext: "XLSX", size: "412 KB", date: "2025-11-18", year: "2025", star: true, tags: ["项目资金", "台账"], colors: ["green", "purple"], note: "含本季度拨付明细。" },
+      { id: 5, name: "2024年度财政验收汇报.pdf", folder: "归档/2024", kind: "文档", ext: "PDF", size: "3.1 MB", date: "2024-12-15", year: "2024", star: false, tags: ["验收", "定稿"], colors: ["red", "orange"], note: "已归档留存。" },
+      { id: 6, name: "现场踏勘原始照片包.zip", folder: "项目A/图纸", kind: "压缩包", ext: "ZIP", size: "46.2 MB", date: "2025-10-08", year: "2025", star: false, tags: [], colors: [], note: "待整理贴标。" },
+    ];
+
+    const EXT_STYLE = {
+      DOCX: { bg: "rgba(37,99,235,0.13)", fg: "#2563eb" },
+      PDF:  { bg: "rgba(220,38,38,0.13)", fg: "#dc2626" },
+      PNG:  { bg: "rgba(124,58,237,0.13)", fg: "#7c3aed" },
+      XLSX: { bg: "rgba(15,118,110,0.13)", fg: "#0f766e" },
+      ZIP:  { bg: "rgba(194,101,12,0.13)", fg: "#c2650c" },
+    };
+
+    const state = {
+      dark: window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches,
+      lib: "工作资料",
+      qview: "all",
+      dim: "tags",
+      view: "list",
+      logic: "and",
+      tag: null,
+      folder: null,
+      kind: null,
+      year: null,
+      query: "",
+      selectedId: 1,
+    };
+
+    const app = document.getElementById("app");
+    function syncTheme() {
+      app.classList.toggle("dark", state.dark);
+      document.getElementById("btnLight").classList.toggle("active", !state.dark);
+      document.getElementById("btnDark").classList.toggle("active", state.dark);
+    }
+
+    function filtered() {
+      return FILES.filter((f) => {
+        if (state.qview === "star" && !f.star) return false;
+        if (state.qview === "untagged" && f.tags.length) return false;
+        if (state.tag && !f.tags.includes(state.tag)) return false;
+        if (state.folder && !f.folder.startsWith(state.folder)) return false;
+        if (state.kind && f.kind !== state.kind) return false;
+        if (state.year && f.year !== state.year) return false;
+        if (state.query) {
+          const hay = (f.name + " " + f.folder + " " + f.tags.join(" ") + " " + f.note).toLowerCase();
+          if (!hay.includes(state.query.toLowerCase())) return false;
+        }
+        return true;
+      });
+    }
+
+    function renderDim() {
+      const box = document.getElementById("dimBody");
+      const needle = document.getElementById("dimSearch").value.trim().toLowerCase();
+      if (state.dim === "tags") {
+        const groups = [
+          { title: "资金与阶段", items: [["项目资金", "#0f766e", 2], ["申报", "#2563eb", 1], ["初步设计", "#2563eb", 1], ["验收", "#dc2626", 1]] },
+          { title: "状态与形态", items: [["定稿", "#c2650c", 3], ["台账", "#7c3aed", 1], ["规划图", "#7c3aed", 1]] },
+        ];
+        box.innerHTML = groups.map((g) => {
+          const rows = g.items.filter(([n]) => !needle || n.includes(needle));
+          if (!rows.length) return "";
+          return `<div class="group-title"><span>${g.title}</span></div>` + rows.map(([n, c, cnt]) =>
+            `<div class="tree-row ${state.tag === n ? "active" : ""}" data-tag="${n}">
+              <span class="dot" style="background:${c}"></span><span>${n}</span><span class="cnt">${cnt}</span>
+            </div>`).join("");
+        }).join("");
+        box.querySelectorAll("[data-tag]").forEach((el) => el.onclick = () => {
+          state.tag = state.tag === el.dataset.tag ? null : el.dataset.tag;
+          render();
+        });
+      } else if (state.dim === "folders") {
+        const folders = [
+          ["", "全部目录", 6, false],
+          ["专项债", "专项债", 2, false],
+          ["专项债/2025", "2025", 1, true],
+          ["专项债/台账", "台账", 1, true],
+          ["项目A", "项目A", 3, false],
+          ["项目A/批复", "批复", 1, true],
+          ["项目A/图纸", "图纸", 2, true],
+          ["归档/2024", "归档 / 2024", 1, false],
+        ];
+        box.innerHTML = folders.filter(([, l]) => !needle || l.toLowerCase().includes(needle)).map(([p, l, cnt, sub]) =>
+          `<div class="tree-row ${sub ? "indent" : ""} ${(state.folder || "") === p ? "active" : ""}" data-folder="${p}">
+            <span>${p ? "📁" : "🗂"}</span><span>${l}</span><span class="cnt">${cnt}</span>
+          </div>`).join("");
+        box.querySelectorAll("[data-folder]").forEach((el) => el.onclick = () => {
+          state.folder = el.dataset.folder || null;
+          render();
+        });
+      } else if (state.dim === "types") {
+        const kinds = [["", "全部类型", 6, "#64748b"], ["文档", "文档", 4, "#2563eb"], ["图片", "图片", 1, "#7c3aed"], ["压缩包", "压缩包", 1, "#c2650c"]];
+        box.innerHTML = kinds.map(([k, l, cnt, c]) =>
+          `<div class="tree-row ${(state.kind || "") === k ? "active" : ""}" data-kind="${k}">
+            <span class="dot" style="background:${c}"></span><span>${l}</span><span class="cnt">${cnt}</span>
+          </div>`).join("");
+        box.querySelectorAll("[data-kind]").forEach((el) => el.onclick = () => {
+          state.kind = el.dataset.kind || null;
+          render();
+        });
+      } else {
+        const years = [["", "全部时间", 6], ["2025", "2025 年", 5], ["2024", "2024 年", 1]];
+        box.innerHTML = `<div class="group-title"><span>业务时间树</span></div>` + years.map(([y, l, cnt]) =>
+          `<div class="tree-row ${(state.year || "") === y ? "active" : ""}" data-year="${y}">
+            <span>📅</span><span>${l}</span><span class="cnt">${cnt}</span>
+          </div>`).join("");
+        box.querySelectorAll("[data-year]").forEach((el) => el.onclick = () => {
+          state.year = el.dataset.year || null;
+          render();
+        });
+      }
+    }
+
+    function render() {
+      syncTheme();
+      renderDim();
+      const rows = filtered();
+      if (!rows.some((r) => r.id === state.selectedId) && rows.length) state.selectedId = rows[0].id;
+      const cur = rows.find((r) => r.id === state.selectedId) || null;
+
+      // Subbar with active TagLyst filter pills
+      const pills = [];
+      if (state.folder) pills.push(`<span class="filter-pill" data-clear="folder">📁 ${state.folder} ×</span>`);
+      if (state.tag) pills.push(`<span class="filter-pill" data-clear="tag">🏷 ${state.tag} ×</span>`);
+      if (state.kind) pills.push(`<span class="filter-pill" data-clear="kind">📄 ${state.kind} ×</span>`);
+      if (state.year) pills.push(`<span class="filter-pill" data-clear="year">📅 ${state.year} ×</span>`);
+      const titleMap = { all: "全部文件", star: "我的星标", untagged: "未贴标签" };
+      document.getElementById("subbar").innerHTML =
+        `<span class="sub-title">${titleMap[state.qview]}</span>
+         <span class="sub-count">${rows.length} 项</span>
+         ${pills.join("")}
+         ${pills.length ? `<button class="clear-pill" id="clearAll">清空筛选</button>` : ""}`;
+      document.querySelectorAll("[data-clear]").forEach((el) => el.onclick = () => {
+        state[el.dataset.clear] = null;
+        render();
+      });
+      const ca = document.getElementById("clearAll");
+      if (ca) ca.onclick = () => { state.folder = state.tag = state.kind = state.year = null; state.query = ""; document.getElementById("mainSearch").value = ""; render(); };
+
+      // Files View (List vs Card Grid)
+      const wrap = document.getElementById("filesWrap");
+      if (!rows.length) {
+        wrap.innerHTML = `<div style="padding:48px 16px;text-align:center;color:var(--muted)">当前筛选条件下没有匹配文件</div>`;
+      } else if (state.view === "list") {
+        wrap.innerHTML = `<div class="file-list">` + rows.map((f) => {
+          const st = EXT_STYLE[f.ext] || { bg: "rgba(100,116,139,0.14)", fg: "#64748b" };
+          const chips = f.tags.map((t, i) => `<span class="tag-pill c-${f.colors[i]}">${t}</span>`).join("");
+          return `<div class="file-row ${f.id === state.selectedId ? "selected" : ""}" data-id="${f.id}">
+            <div class="ftype-tile" style="background:${st.bg};color:${st.fg}">${f.ext}</div>
+            <div class="f-meta">
+              <div class="f-name">${f.name}</div>
+              <div class="f-sub">${f.folder} · ${f.size} · ${f.date}</div>
+            </div>
+            <div class="f-tags">${chips}</div>
+            <div class="star-mark ${f.star ? "on" : ""}">★</div>
+          </div>`;
+        }).join("") + `</div>`;
+      } else {
+        wrap.innerHTML = `<div class="file-grid">` + rows.map((f) => {
+          const st = EXT_STYLE[f.ext] || { bg: "rgba(100,116,139,0.14)", fg: "#64748b" };
+          const chips = f.tags.map((t, i) => `<span class="tag-pill c-${f.colors[i]}">${t}</span>`).join("");
+          return `<div class="file-card ${f.id === state.selectedId ? "selected" : ""}" data-id="${f.id}">
+            <div class="card-cover" style="background:${st.bg};color:${st.fg}">
+              <span>${f.ext}</span>
+              <span class="card-star star-mark ${f.star ? "on" : ""}">★</span>
+            </div>
+            <div class="card-body">
+              <div class="card-title">${f.name}</div>
+              <div class="chip-wrap">${chips || `<span style="font-size:10px;color:var(--muted)">未贴标签</span>`}</div>
+              <div class="card-foot"><span>${f.date}</span><span>${f.size}</span></div>
+            </div>
+          </div>`;
+        }).join("") + `</div>`;
+      }
+      wrap.querySelectorAll("[data-id]").forEach((el) => el.onclick = () => {
+        state.selectedId = Number(el.dataset.id);
+        render();
+      });
+
+      // Right Inspector
+      const insp = document.getElementById("inspector");
+      if (!cur) {
+        insp.innerHTML = `<div class="insp-head"><span>文件详情</span></div><div style="margin:auto;color:var(--muted);font-size:11px">未选择文件</div>`;
+      } else {
+        const st = EXT_STYLE[cur.ext] || { bg: "rgba(100,116,139,0.14)", fg: "#64748b" };
+        const chips = cur.tags.map((t, i) => `<span class="tag-pill c-${cur.colors[i]}">${t} ×</span>`).join("");
+        insp.innerHTML = `
+          <div class="insp-head"><span>文件详情</span><span style="color:var(--muted);font-weight:400">${cur.kind}</span></div>
+          <div class="preview-box" style="background:${st.bg}">
+            <div class="preview-ext" style="color:${st.fg}">${cur.ext}</div>
+            <div class="preview-hint">图片 / PDF 首页 / 文档摘要预览</div>
+          </div>
+          <div>
+            <div class="insp-name">${cur.name}</div>
+            <div class="insp-meta">${cur.folder} · ${cur.size} · ${cur.date}</div>
+          </div>
+          <div class="insp-actions">
+            <button class="btn-sm">打开文件</button>
+            <button class="btn-sm">所在目录</button>
+          </div>
+          <div>
+            <div class="insp-sec-title"><span>标签</span><span style="color:var(--q-accent);cursor:pointer">＋ 管理</span></div>
+            <div class="chip-wrap">${chips || `<span style="font-size:10.5px;color:var(--muted)">暂无标签</span>`}</div>
+          </div>
+          <div>
+            <div class="insp-sec-title"><span>备注</span><span>自动保存</span></div>
+            <div class="note-card">${cur.note}</div>
+          </div>`;
+      }
+      document.getElementById("scopePill").textContent = cur ? "已选 1 项" : `当前结果 ${rows.length}`;
+    }
+
+    // Event Bindings
+    document.getElementById("btnLight").onclick = () => { state.dark = false; syncTheme(); };
+    document.getElementById("btnDark").onclick = () => { state.dark = true; syncTheme(); };
+    document.getElementById("railTheme").onclick = () => { state.dark = !state.dark; syncTheme(); };
+    document.querySelectorAll(".lib-btn").forEach((b) => b.onclick = () => {
+      document.querySelectorAll(".lib-btn").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.lib = b.dataset.lib;
+      document.getElementById("libName").textContent = state.lib;
+      document.getElementById("winTitle").textContent = `签屿 · ${state.lib}（TagLyst 风格四区重构）`;
+    });
+    document.querySelectorAll(".q-item").forEach((b) => b.onclick = () => {
+      document.querySelectorAll(".q-item").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.qview = b.dataset.qview;
+      render();
+    });
+    document.querySelectorAll(".dim-tab").forEach((b) => b.onclick = () => {
+      document.querySelectorAll(".dim-tab").forEach((x) => x.classList.remove("active"));
+      b.classList.add("active");
+      state.dim = b.dataset.dim;
+      renderDim();
+    });
+    document.getElementById("vList").onclick = () => { state.view = "list"; document.getElementById("vList").classList.add("active"); document.getElementById("vGrid").classList.remove("active"); render(); };
+    document.getElementById("vGrid").onclick = () => { state.view = "grid"; document.getElementById("vGrid").classList.add("active"); document.getElementById("vList").classList.remove("active"); render(); };
+    document.getElementById("logicAnd").onclick = () => { state.logic = "and"; document.getElementById("logicAnd").classList.add("active"); document.getElementById("logicOr").classList.remove("active"); };
+    document.getElementById("logicOr").onclick = () => { state.logic = "or"; document.getElementById("logicOr").classList.add("active"); document.getElementById("logicAnd").classList.remove("active"); };
+    document.getElementById("dimSearch").oninput = renderDim;
+    document.getElementById("mainSearch").oninput = (e) => { state.query = e.target.value; render(); };
+
+    render();
+  </script>
+</body>
+</html>

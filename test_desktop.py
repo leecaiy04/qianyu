@@ -467,3 +467,32 @@ class Desktop(unittest.TestCase):
         self.window.undo_tags()
         self.settle()
         self.assertFalse(self.window.rows[0]['tags'])
+
+    def test_taglyst_dimensions_and_view_modes(self):
+        from PyQt5 import QtWidgets as Ui
+        root = self.home / '多维库'
+        (root / '专项债' / '2025').mkdir(parents=True)
+        (root / '项目A').mkdir(parents=True)
+        (root / '说明.txt').write_text('root', encoding='utf8')
+        (root / '专项债' / '2025' / '申报.docx').write_text('a', encoding='utf8')
+        (root / '项目A' / '效果图.png').write_bytes(b'')
+        w = self.window
+        w.load(root)
+        self.settle()
+        self.assertEqual(w.dim_stack.count(), 4)
+        self.assertIn('专项债', w.folder_tree.nodes)
+        w.select_folder('专项债')
+        self.settle()
+        self.assertEqual([r['name'] for r in w.model.rows], ['申报.docx'])
+        self.assertTrue(w.clear.isVisible())
+        w.select_folder('')
+        self.settle()
+        self.assertEqual(len(w.model.rows), 3)
+        w.view_grid_btn.click()
+        self.assertEqual(w.listing.viewMode(), Ui.QListView.IconMode)
+        w.view_list_btn.click()
+        self.assertEqual(w.listing.viewMode(), Ui.QListView.ListMode)
+        w.listing.selectAll()
+        self.app.processEvents()
+        self.assertTrue(w.multi_sheet.isVisible())
+        self.assertIn('3 个文件', w.multi_title.text())

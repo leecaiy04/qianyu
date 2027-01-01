@@ -12,44 +12,101 @@ from documents import available_path, extract
 from jobs import Channel
 
 BASE = Path(__file__).resolve().parent
-ACCENT = '#007d70'
-MUTED = '#65758a'
-INK = '#223347'
+ACCENT = '#0d8a7a'
+MUTED = '#64748b'
+INK = '#1e293b'
 STYLE = '''
-QWidget { color:#233449; font-size:14px; }
-QMainWindow, QDialog, #middle, #detail, QScrollArea, QAbstractItemView {background:white;}
-#rail, #rail QListWidget, #rail QTreeWidget { background:#f4f7fa; }
-QTreeWidget {border:none;outline:none;}
-QTreeWidget::item {height:31px;}
-QTreeWidget::item:selected {background:#d9efeb;color:#006c60;}
-#rail { border-right:1px solid #e4eaf0; }
-#detail { border-left:1px solid #e4eaf0; }
-QLineEdit, QPlainTextEdit, QComboBox { padding:6px 9px; background:white;
-    border:1px solid #dce3e9; border-radius:6px; selection-background-color:#138775; }
-QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border-color:#32a997; }
-QComboBox::drop-down { border:none; width:23px; }
-QComboBox::down-arrow {image:url(@arrow); width:13px; height:13px;}
+QWidget { color:#1e293b; font-size:13px; }
+QMainWindow, QDialog, #middle, QScrollArea, QAbstractItemView { background:#ffffff; }
+#nav_rail { background:#171d24; border-right:1px solid #0f141a; }
+#nav_rail QLabel { color:#e2e8f0; }
+QPushButton#lib_tile { background:rgba(255,255,255,0.08); color:#e2e8f0; border:1px solid transparent;
+    border-radius:9px; font-weight:700; font-size:13px; padding:0; }
+QPushButton#lib_tile:hover { background:rgba(255,255,255,0.16); }
+QPushButton#lib_tile[active="true"] { border:2px solid #2dd4bf; color:#ffffff; }
+QPushButton#rail_btn { background:transparent; color:#94a3b8; border:none; border-radius:8px; padding:0; }
+QPushButton#rail_btn:hover { background:rgba(255,255,255,0.12); color:#ffffff; }
+#rail, #rail QListWidget, #rail QTreeWidget { background:#f6f8fa; }
+#rail { border-right:1px solid #e2e8f0; }
+#detail { background:#fafbfc; border-left:1px solid #e2e8f0; }
+#detail QListWidget { background:transparent; }
+#batch_bar { background:#f6f8fa; border-top:1px solid #e2e8f0; }
+#seg_wrap { background:#eaf0f4; border:1px solid #dce4ec; border-radius:8px; }
+QPushButton#seg { background:transparent; color:#64748b; border:none; border-radius:6px;
+    padding:4px 8px; min-height:20px; font-size:12px; font-weight:500; }
+QPushButton#seg:hover { color:#1e293b; background:rgba(255,255,255,0.55); }
+QPushButton#seg:checked { background:#ffffff; color:#0d8a7a; font-weight:700; border:1px solid #d5e2e8; }
+QPushButton#filter_chip { background:#e6f5f2; color:#0d8a7a; border:1px solid #b5ded7;
+    border-radius:11px; padding:2px 9px; min-height:18px; font-size:12px; }
+QPushButton#filter_chip:hover { background:#d4eee9; border-color:#8accc1; }
+QFrame#info_card { background:#ffffff; border:1px solid #e2e8f0; border-radius:9px; }
+QSplitter::handle { background:#e2e8f0; width:1px; height:1px; }
+QSplitter::handle:hover { background:#0d8a7a; }
+QTreeWidget { border:none; outline:none; }
+QTreeWidget::item { height:30px; border-radius:6px; padding:0 4px; }
+QTreeWidget::item:hover { background:#ebf1f5; }
+QTreeWidget::item:selected { background:#dff3ef; color:#0a7063; font-weight:600; }
+QLineEdit, QPlainTextEdit, QComboBox { padding:6px 10px; background:#ffffff;
+    border:1px solid #d8e1ea; border-radius:7px; selection-background-color:#0d8a7a; }
+QLineEdit:focus, QPlainTextEdit:focus, QComboBox:focus { border-color:#1aa391; }
+QComboBox::drop-down { border:none; width:22px; }
+QComboBox::down-arrow { image:url(@arrow); width:13px; height:13px; }
 QComboBox { padding-right:22px; min-height:20px; }
-QPushButton { background:white; padding:6px 12px; border-radius:6px; border:1px solid #dce3e9; min-height:20px; }
-QPushButton:hover, QPushButton:checked { background:#e5f3f0; border-color:#b3ded6; }
-QPushButton#main { background:#007d70; color:white; border:1px solid #007d70; }
-QPushButton#main:hover {background:#006c60;}
-QPushButton#flat { padding:5px; background:transparent; border:none; }
-QPushButton#flat:hover { background:#e4ecef; }
-QPushButton:disabled, QPushButton#main:disabled { color:#8e9ba9; background:#eef1f4; border-color:#eef1f4; }
-QListView, QScrollArea {border:none;outline:none;}
-QListWidget::item {padding:7px 6px; border-radius:5px;}
-QListWidget::item:hover {background:#eaf0f5;}
-QListWidget::item:selected {background:#d9efeb;color:#006c60;}
-QMenu {background:white; padding:5px;border:1px solid #dce3e9;}
-QMenu::item {padding:7px 26px 7px 14px;}
-QMenu::item:selected {background:#e4f4f1;}
-QMenu::separator {height:1px;background:#e1e7ed;margin:5px;}
-QScrollBar:vertical { background:transparent; width:8px; }
-QScrollBar::handle:vertical {background:#ccd7de; border-radius:4px; min-height:24px;}
-QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {height:0;}
-QToolTip {background:#273c4c;color:white;border:none;padding:4px;}
+QPushButton { background:#ffffff; color:#334155; padding:6px 11px; border-radius:7px;
+    border:1px solid #d8e1ea; min-height:20px; }
+QPushButton:hover, QPushButton:checked { background:#e8f5f2; border-color:#a8dbd2; color:#0a7063; }
+QPushButton#main { background:#0d8a7a; color:#ffffff; border:1px solid #0d8a7a; font-weight:600; }
+QPushButton#main:hover { background:#0a7366; border-color:#0a7366; color:#ffffff; }
+QPushButton#soft { background:#e8f5f2; color:#0d8a7a; border:1px solid #b8e0d8; font-weight:600; }
+QPushButton#soft:hover { background:#d6eee9; }
+QPushButton#flat { padding:5px; background:transparent; border:1px solid transparent; border-radius:7px; }
+QPushButton#flat:hover { background:#e8eef3; border-color:#dbe4ec; }
+QPushButton:disabled, QPushButton#main:disabled { color:#94a3b8; background:#f1f5f9; border-color:#e2e8f0; }
+QListView, QScrollArea { border:none; outline:none; }
+QListWidget::item { padding:6px 8px; border-radius:6px; }
+QListWidget::item:hover { background:#ebf1f5; }
+QListWidget::item:selected { background:#dff3ef; color:#0a7063; font-weight:600; }
+QMenu { background:#ffffff; padding:6px; border:1px solid #d8e1ea; border-radius:8px; }
+QMenu::item { padding:7px 26px 7px 14px; border-radius:5px; }
+QMenu::item:selected { background:#e6f5f2; color:#0a7063; }
+QMenu::separator { height:1px; background:#e5ebf1; margin:5px 6px; }
+QScrollBar:vertical { background:transparent; width:8px; margin:2px 0; }
+QScrollBar::handle:vertical { background:#cbd5e1; border-radius:4px; min-height:26px; }
+QScrollBar::handle:vertical:hover { background:#94a3b8; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
+QStatusBar { background:#f6f8fa; border-top:1px solid #e2e8f0; color:#64748b; font-size:12px; }
+QToolTip { background:#1e293b; color:#f8fafc; border:none; padding:5px 8px; border-radius:5px; }
 '''.replace('@arrow', '"' + (BASE / 'icons/chevron-down.svg').as_posix() + '"')
+
+DARK_STYLE = '''
+QWidget { color:#e6edf3; }
+QMainWindow, QDialog, #middle, QScrollArea, QAbstractItemView, QMenu { background:#1f242c; }
+#nav_rail { background:#11151a; border-right:1px solid #262c36; }
+#rail, #rail QListWidget, #rail QTreeWidget, #batch_bar, QStatusBar { background:#181c22; }
+#detail { background:#1a1f26; border-left:1px solid #2e3540; }
+#rail { border-right:1px solid #2e3540; }
+#batch_bar, QStatusBar { border-top:1px solid #2e3540; }
+#seg_wrap { background:#232933; border:1px solid #323a46; }
+QPushButton#seg { color:#8b97a6; }
+QPushButton#seg:hover { color:#e6edf3; background:rgba(255,255,255,0.06); }
+QPushButton#seg:checked { background:#2f3744; color:#5eead4; border:1px solid #3d4858; }
+QPushButton#filter_chip { background:rgba(45,212,191,0.16); color:#5eead4; border:1px solid rgba(45,212,191,0.34); }
+QPushButton#filter_chip:hover { background:rgba(45,212,191,0.24); }
+QFrame#info_card { background:#252b34; border:1px solid #323a46; }
+QSplitter::handle { background:#2e3540; }
+QLineEdit, QComboBox, QPlainTextEdit, QPushButton { background:#262c35; color:#e6edf3; border-color:#3a4350; }
+QPushButton#soft { background:rgba(45,212,191,0.15); color:#5eead4; border:1px solid rgba(45,212,191,0.32); }
+QPushButton#soft:hover { background:rgba(45,212,191,0.24); }
+QPushButton#flat:hover, QListWidget::item:hover, QTreeWidget::item:hover, QMenu::item:selected, QPushButton:hover {
+    background:#2c3440; border-color:#3d4858; color:#e6edf3; }
+QTreeWidget::item:selected, QListWidget::item:selected, QPushButton:checked {
+    background:#194640; color:#7ef0dc; border-color:#266960; }
+QPushButton:disabled, QPushButton#main:disabled { color:#64748b; background:#232830; border-color:#2d343e; }
+QMenu { border-color:#3a4350; }
+QMenu::separator { background:#323a46; }
+QScrollBar::handle:vertical { background:#3d4756; }
+QScrollBar::handle:vertical:hover { background:#536174; }
+'''
 
 
 @lru_cache(maxsize=128)
@@ -75,13 +132,13 @@ def label(text, size=14, color=INK, bold=False):
     return widget
 
 
-def button(symbol, tip, action, text='', primary=False):
+def button(symbol, tip, action, text='', primary=False, soft=False):
     widget = Ui.QPushButton(text)
     widget.setToolTip(tip)
     widget.setAccessibleName(tip)
-    widget.setIcon(icon(symbol, 'white' if primary else MUTED))
-    widget.setIconSize(Core.QSize(17, 17))
-    widget.setObjectName('main' if primary else ('' if text else 'flat'))
+    widget.setIcon(icon(symbol, 'white' if primary else (ACCENT if soft else MUTED)))
+    widget.setIconSize(Core.QSize(16, 16))
+    widget.setObjectName('main' if primary else ('soft' if soft else ('' if text else 'flat')))
     widget.setCursor(Qt.PointingHandCursor)
     widget.clicked.connect(lambda: action())
     if not text:
@@ -143,7 +200,8 @@ class FileList(Ui.QListView):
         self.setMovement(self.Static)
         self.setResizeMode(self.Adjust)
         self.setDragEnabled(True)
-        self.setGridSize(Core.QSize(154,142) if enabled else Core.QSize())
+        self.setSpacing(6 if enabled else 0)
+        self.setGridSize(Core.QSize(196, 206) if enabled else Core.QSize())
         if not enabled:
             self.thumbnails.clear()
         self.doItemsLayout()
@@ -169,7 +227,7 @@ class FileList(Ui.QListView):
                 if stop():
                     break
                 try:
-                    results[key] = preview(available_path(root,row),row,128,90)
+                    results[key] = preview(available_path(root,row),row,176,102)
                 except OSError:
                     results[key] = None
             return results
@@ -274,6 +332,60 @@ class TagTree(Ui.QTreeWidget):
                 self.dropped.emit(item.data(0,Qt.UserRole), paths)
 
 
+class FolderTree(Ui.QTreeWidget):
+    """TagLyst-style directory dimension tree with recursive file counts."""
+
+    def __init__(self):
+        super().__init__()
+        self.setHeaderHidden(True)
+        self.setIndentation(14)
+        self.setUniformRowHeights(True)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.nodes = {}
+
+    def fill(self, total, counts, active='', needle=''):
+        collapsed = {path for path, item in self.nodes.items() if path and not item.isExpanded()}
+        scroll = self.verticalScrollBar().value()
+        needle = needle.casefold().strip()
+        self.setUpdatesEnabled(False)
+        self.clear()
+        self.nodes = {}
+        root_item = Ui.QTreeWidgetItem(self.invisibleRootItem(), ['全部目录    %d' % total])
+        root_item.setIcon(0, icon('folder-tree', ACCENT if not active else MUTED))
+        root_item.setData(0, Qt.UserRole, '')
+        root_item.setSelected(not active)
+        self.nodes[''] = root_item
+        if counts.get('.'):
+            if not needle or '根目录'.casefold() in needle or needle in '根目录':
+                item = Ui.QTreeWidgetItem(self.invisibleRootItem(), ['根目录    %d' % counts['.']])
+                item.setIcon(0, icon('folder', ACCENT if active == '.' else MUTED))
+                item.setData(0, Qt.UserRole, '.')
+                item.setSelected(active == '.')
+                self.nodes['.'] = item
+        folders = sorted((path for path in counts if path != '.'), key=lambda p: p.casefold())
+        visible = set()
+        if needle:
+            for path in folders:
+                if needle in path.casefold():
+                    parts = path.split('/')
+                    for depth in range(1, len(parts) + 1):
+                        visible.add('/'.join(parts[:depth]))
+        for path in folders:
+            if needle and path not in visible:
+                continue
+            parent_path, _, name = path.rpartition('/')
+            parent = self.nodes.get(parent_path, self.invisibleRootItem())
+            item = Ui.QTreeWidgetItem(parent, ['%s    %d' % (name, counts[path])])
+            item.setIcon(0, icon('folder', ACCENT if active == path else MUTED))
+            item.setToolTip(0, path)
+            item.setData(0, Qt.UserRole, path)
+            item.setSelected(active == path)
+            item.setExpanded(bool(needle) or path not in collapsed)
+            self.nodes[path] = item
+        self.setUpdatesEnabled(True)
+        self.verticalScrollBar().setValue(scroll)
+
+
 class Files(Core.QAbstractListModel):
     def __init__(self):
         super().__init__()
@@ -305,86 +417,163 @@ class Files(Core.QAbstractListModel):
 class FilePainter(Ui.QStyledItemDelegate):
     def sizeHint(self, option, index):
         if self.parent().viewMode() == Ui.QListView.IconMode:
-            return Core.QSize(150,138)
-        return Core.QSize(100, 66)
+            return Core.QSize(186, 196)
+        return Core.QSize(100, 68)
 
     def paint(self, painter, option, index):
         painter.save()
         area = option.rect
         width = area.width()
+        height = area.height()
         painter.translate(area.topLeft())
         painter.setRenderHint(Gui.QPainter.Antialiasing)
         model = index.model()
         row = model.rows[index.row()]
-        dark = Ui.QApplication.instance().property('dark')
-        ink = '#eceff2' if dark else INK
-        selected = Gui.QColor('#20544e' if dark else '#e7f5f2')
-        hover = Gui.QColor('#303438' if dark else '#f7f9fb')
-        if self.parent().viewMode() == Ui.QListView.IconMode:
-            if option.state & Ui.QStyle.State_Selected:
-                painter.fillRect(0,0,width,area.height(),selected)
-            elif option.state & Ui.QStyle.State_MouseOver:
-                painter.fillRect(0,0,width,area.height(),hover)
-            image = self.parent().thumbnail(row) if row['kind']=='图片' and not row['missing'] else None
-            if image:
-                painter.drawPixmap((width-image.width())//2, (100-image.height())//2, image)
-            else:
-                icon(*file_symbol(row)).paint(painter,(width-40)//2,28,40,40)
-            if row['starred']:
-                icon('star','#df9418',True).paint(painter,width-21,5,16,16)
-            painter.setPen(Gui.QColor(ink))
-            title = painter.fontMetrics().elidedText(row['name'],Qt.ElideMiddle,width-8)
-            painter.drawText(Core.QRect(4,101,width-8,24),Qt.AlignCenter,title)
-            painter.restore()
-            return
-        if option.state & Ui.QStyle.State_Selected:
-            painter.fillRect(0, 0, width, 66, selected)
-            painter.fillRect(0, 0, 3, 66, Gui.QColor(ACCENT))
-        elif option.state & Ui.QStyle.State_MouseOver:
-            painter.fillRect(0, 0, width, 66, hover)
-        painter.fillRect(13, 65, width - 24, 1, Gui.QColor('#39434a' if dark else '#ebeff3'))
+        dark = bool(Ui.QApplication.instance().property('dark'))
+        ink = '#e6edf3' if dark else INK
+        muted = '#8b97a6' if dark else MUTED
+        selected_bg = Gui.QColor('#194640' if dark else '#e6f5f2')
+        hover_bg = Gui.QColor('#28303b' if dark else '#f4f7fa')
+        is_selected = bool(option.state & Ui.QStyle.State_Selected)
+        is_hover = bool(option.state & Ui.QStyle.State_MouseOver)
         symbol, color = file_symbol(row)
-        icon(symbol, color).paint(painter, 12, 20, 25, 25)
         font = Gui.QFont(option.font)
 
-        def text(value, left, top, length, tint, size=12, alignment=Qt.AlignLeft):
+        def draw_text(value, left, top, length, tint, size=12, alignment=Qt.AlignLeft, bold=False):
+            if length <= 4:
+                return
             font.setPixelSize(size)
+            font.setBold(bold)
             painter.setFont(font)
-            painter.setPen(Gui.QColor(tint).lighter(170) if dark and tint!=ink else Gui.QColor(tint))
-            painter.drawText(Core.QRect(left, top, length, 22), alignment | Qt.AlignVCenter,
-                             painter.fontMetrics().elidedText(value, Qt.ElideMiddle, length))
+            col = Gui.QColor(tint)
+            if dark and tint not in (ink, muted):
+                col = col.lighter(155)
+            painter.setPen(col)
+            painter.drawText(Core.QRect(int(left), int(top), int(length), 22), alignment | Qt.AlignVCenter,
+                             painter.fontMetrics().elidedText(value, Qt.ElideMiddle, int(length)))
 
-        edge = width - (134 if width > 525 else 44)
-        start = int(edge * .63) if width > 420 else edge
-        text(row['name'], 48, 11, start - 57, ink, 14)
+        def draw_pill(tag, left, top, max_width, pill_height=22, font_size=11):
+            font.setPixelSize(font_size)
+            font.setBold(False)
+            painter.setFont(font)
+            text_w = painter.fontMetrics().boundingRect(tag['name']).width()
+            pill_w = min(max_width, text_w + 16, 108)
+            base = Gui.QColor(COLORS[tag['color']])
+            fill = Gui.QColor(base)
+            fill.setAlpha(44 if dark else 24)
+            border = Gui.QColor(base)
+            border.setAlpha(90 if dark else 58)
+            painter.setPen(Gui.QPen(border, 1))
+            painter.setBrush(fill)
+            painter.drawRoundedRect(Core.QRectF(left + 0.5, top + 0.5, pill_w - 1, pill_height - 1), 5, 5)
+            draw_text(tag['name'], left + 6, top, pill_w - 12, COLORS[tag['color']], font_size, Qt.AlignHCenter)
+            return pill_w
+
+        if self.parent().viewMode() == Ui.QListView.IconMode:
+            card = Core.QRectF(4.5, 4.5, width - 9, height - 9)
+            card_bg = Gui.QColor('#252b34' if dark else '#ffffff')
+            border_color = Gui.QColor('#2dd4bf' if dark else ACCENT) if is_selected else (
+                Gui.QColor('#465668' if dark else '#b2dad3') if is_hover else
+                Gui.QColor('#303742' if dark else '#e2e8f0'))
+            painter.setPen(Gui.QPen(border_color, 1.5 if is_selected else 1))
+            painter.setBrush(selected_bg if is_selected else card_bg)
+            painter.drawRoundedRect(card, 9, 9)
+
+            cover_h = 104
+            cover = Core.QRectF(card.left() + 1, card.top() + 1, card.width() - 2, cover_h)
+            clip_path = Gui.QPainterPath()
+            clip_path.addRoundedRect(card.adjusted(1, 1, -1, -1), 8, 8)
+            painter.save()
+            painter.setClipPath(clip_path)
+            tint = Gui.QColor(color)
+            tint.setAlpha(42 if dark else 24)
+            painter.fillRect(cover, tint)
+            image = self.parent().thumbnail(row) if row['kind'] == '图片' and not row['missing'] else None
+            if image:
+                painter.drawPixmap(int(cover.center().x() - image.width() / 2),
+                                   int(cover.center().y() - image.height() / 2), image)
+            else:
+                icon(symbol, color).paint(painter, int(cover.center().x() - 18), int(cover.top() + 20), 36, 36)
+                ext = (Path(row['name']).suffix.lstrip('.') or row['kind']).upper()[:6]
+                draw_text(ext, cover.left() + 8, cover.top() + 62, cover.width() - 16,
+                          color, 11, Qt.AlignHCenter, bold=True)
+            painter.restore()
+
+            if row['starred'] or is_hover:
+                icon('star', '#e59a1a' if row['starred'] else '#94a3b8', bool(row['starred'])).paint(
+                    painter, int(card.right() - 24), int(card.top() + 8), 16, 16)
+
+            draw_text(row['name'], card.left() + 10, card.top() + cover_h + 7, card.width() - 20, ink, 13, bold=True)
+
+            keys = sorted(row['tags'])
+            tx = card.left() + 10
+            ty = card.top() + cover_h + 33
+            right_limit = card.right() - 10
+            if not keys:
+                draw_text('未贴标签', tx, ty, right_limit - tx, muted, 11)
+            else:
+                for pos, key in enumerate(keys):
+                    avail = right_limit - tx
+                    if avail < 42:
+                        if avail >= 22:
+                            draw_text('+%d' % (len(keys) - pos), tx, ty, avail, muted, 11)
+                        break
+                    reserve = 28 if pos + 1 < len(keys) else 0
+                    if avail - reserve < 36 and pos + 1 < len(keys):
+                        draw_text('+%d' % (len(keys) - pos), tx, ty, avail, muted, 11)
+                        break
+                    used = draw_pill(model.tags[key], tx, ty, avail - reserve, 20, 11)
+                    tx += used + 5
+
+            foot_y = card.bottom() - 24
+            draw_text(modified(row), card.left() + 10, foot_y, 76, muted, 11)
+            draw_text(file_size(row['size']), card.right() - 78, foot_y, 68, muted, 11, Qt.AlignRight)
+            painter.restore()
+            return
+
+        if is_selected:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(selected_bg)
+            painter.drawRoundedRect(Core.QRectF(6, 3, width - 12, 62), 7, 7)
+            painter.setBrush(Gui.QColor('#2dd4bf' if dark else ACCENT))
+            painter.drawRoundedRect(Core.QRectF(6, 12, 3.5, 44), 2, 2)
+        elif is_hover:
+            painter.setPen(Qt.NoPen)
+            painter.setBrush(hover_bg)
+            painter.drawRoundedRect(Core.QRectF(6, 3, width - 12, 62), 7, 7)
+        painter.fillRect(16, 67, width - 32, 1, Gui.QColor('#2a313c' if dark else '#edf2f7'))
+
+        tile_bg = Gui.QColor(color)
+        tile_bg.setAlpha(44 if dark else 24)
+        painter.setPen(Qt.NoPen)
+        painter.setBrush(tile_bg)
+        painter.drawRoundedRect(Core.QRectF(14, 16, 36, 36), 8, 8)
+        icon(symbol, color).paint(painter, 22, 24, 20, 20)
+
+        edge = width - (136 if width > 530 else 44)
+        start = int(edge * .60) if width > 420 else edge
+        draw_text(row['name'], 60, 11, start - 68, ink, 14, bold=is_selected)
         parent = str(Path(row['path']).parent)
         prefix = '第 %d 组 · ' % model.groups[row['id']] if model.groups else ''
-        text(prefix + (parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),
-             48, 33, start - 57, MUTED)
+        draw_text(prefix + (parent if parent != '.' else '根目录') + '  ·  ' + file_size(row['size']),
+                  60, 35, start - 68, muted, 12)
         keys = sorted(row['tags'])
         for position, key in enumerate(keys):
             available = edge - start
             if available < 52:
-                if available >= 23:
-                    text('+' + str(len(keys) - position), start, 22, available, MUTED)
+                if available >= 24:
+                    draw_text('+' + str(len(keys) - position), start, 22, available, muted, 12)
                 break
-            tag = model.tags[key]
-            length = min(available - (30 if position + 1 < len(keys) else 0),
-                         painter.fontMetrics().boundingRect(tag['name']).width() + 19, 105)
-            if length < 38 and position + 1 < len(keys):
-                text('+' + str(len(keys) - position), start, 22, available, MUTED)
+            reserve = 30 if position + 1 < len(keys) else 0
+            if available - reserve < 38 and position + 1 < len(keys):
+                draw_text('+' + str(len(keys) - position), start, 22, available, muted, 12)
                 break
-            color = Gui.QColor(COLORS[tag['color']])
-            color.setAlpha(23)
-            painter.setPen(Qt.NoPen)
-            painter.setBrush(color)
-            painter.drawRoundedRect(start, 21, length, 24, 5, 5)
-            text(tag['name'], start + 5, 22, length - 10, COLORS[tag['color']], 12, Qt.AlignHCenter)
-            start += length + 6
-        if width > 525:
-            text(modified(row), edge + 6, 22, 85, MUTED)
-        icon('star', '#df9418' if row['starred'] else '#becad4', bool(row['starred'])).paint(
-            painter, width - 30, 24, 17, 17)
+            used = draw_pill(model.tags[key], start, 22, available - reserve, 23, 12)
+            start += used + 6
+        if width > 530:
+            draw_text(modified(row), edge + 6, 23, 86, muted, 12)
+        icon('star', '#e59a1a' if row['starred'] else ('#4e5a68' if dark else '#cbd5e1'),
+             bool(row['starred'])).paint(painter, width - 30, 25, 17, 17)
         painter.restore()
 
 

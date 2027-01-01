@@ -1,6 +1,6 @@
 import unittest
 
-from library import (filter_files, split_query, inline_tags, related_tags, date_span,
+from library import (filter_files, folder_counts, split_query, inline_tags, related_tags, date_span,
                      time_field, numeric_field, match_tag_expression)
 
 
@@ -75,3 +75,23 @@ class TagSearch(unittest.TestCase):
         self.rows.append(dict(tags={2,3},missing=True))
         self.assertEqual(related_tags(self.rows,2,lambda:False), [(4,1)])
         self.assertEqual(related_tags(self.rows,2,lambda:True), [])
+
+    def test_folder_counts_and_filter(self):
+        rows = [
+            dict(id=1, path='说明.txt', tags=frozenset(), note='', missing=False, kind='文档', modified=0),
+            dict(id=2, path='专项债/2025/申报.docx', tags=frozenset({1}), note='', missing=False, kind='文档', modified=0),
+            dict(id=3, path='专项债/台账/月报.xlsx', tags=frozenset({2}), note='', missing=False, kind='文档', modified=0),
+            dict(id=4, path='专项债2/其他.pdf', tags=frozenset(), note='', missing=False, kind='文档', modified=0),
+            dict(id=5, path='专项债/2025/失联.pdf', tags=frozenset(), note='', missing=True, kind='文档', modified=0),
+        ]
+        total, counts = folder_counts(rows)
+        self.assertEqual(total, 4)
+        self.assertEqual(counts['.'], 1)
+        self.assertEqual(counts['专项债'], 2)
+        self.assertEqual(counts['专项债/2025'], 1)
+        self.assertEqual(counts['专项债/台账'], 1)
+        self.assertEqual(counts['专项债2'], 1)
+        self.assertEqual([r['id'] for r in filter_files(rows, self.tags, folder='.')], [1])
+        self.assertEqual([r['id'] for r in filter_files(rows, self.tags, folder='专项债')], [2, 3])
+        self.assertEqual([r['id'] for r in filter_files(rows, self.tags, folder='专项债/2025')], [2])
+        self.assertEqual([r['id'] for r in filter_files(rows, self.tags, folder='专项债', selected={1})], [2])
