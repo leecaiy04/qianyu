@@ -580,14 +580,14 @@ class SyncTest {
             library.index(sequenceOf(Entry("other/keep"),Entry("tree/old")),true)
             val signal=CancellationSignal()
             val failure=runCatching {
-                library.scan("tree",signal,{}) { emit ->
+                library.scan("tree",signal,{},walk = { emit ->
                     repeat(513) { emit(Entry("tree/$it")) }
                     signal.cancel()
-                }
+                })
             }.exceptionOrNull()
             check(failure is OperationCanceledException && library.search("old",false,0).size==1)
             check(library.scanCheckpoint("tree")?.files == 512)
-            library.scan("tree",CancellationSignal(),{}) { emit -> repeat(10000) { emit(Entry("tree/$it")) } }
+            library.scan("tree",CancellationSignal(),{},walk = { emit -> repeat(10000) { emit(Entry("tree/$it")) } })
             check(library.scanCheckpoint("tree") == null)
             check(library.search("",false,10000).size==1 && library.search("old",false,0).isEmpty())
             library.setFolder("tree",setOf("资料"))
