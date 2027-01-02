@@ -581,18 +581,36 @@ class SyncTest {
         val context=InstrumentationRegistry.getInstrumentation().targetContext
         context.deleteDatabase("scan.db")
         Library(context,"scan").use { library ->
+            val interrupted=runCatching {
+                library.scan("first",CancellationSignal(),{}) { dir,emit ->
+                    if (dir.id!="first") error("中断子目录")
+                    emit(Entry("first/finished"))
+                    dir.children.add("child" to "first/child")
+                }
+            }
+            check(interrupted.exceptionOrNull()?.message=="中断子目录")
+        }
+        Library(context,"scan").use { library ->
+            library.scan("second",CancellationSignal(),{}) { _,emit -> emit(Entry("second/done")) }
+            check(library.scanCheckpoint("first")?.files==1)
+            check(library.search("",false,0).single().path=="second/done")
+            library.scan("first",CancellationSignal(),{}) { dir,emit ->
+                check(dir.id=="child")
+                emit(Entry("first/child/new"))
+            }
+            check(library.search("",false,0).map { it.path }.toSet()==setOf("first/finished","first/child/new","second/done"))
             library.index(sequenceOf(Entry("other/keep"),Entry("tree/old")),true)
             val signal=CancellationSignal()
             val failure=runCatching {
                 library.scan("tree",signal,{},walk = { _,emit ->
-                    repeat(513) { emit(Entry("tree/$it")) }
+                    repeat(513) { emit(Entry("tree/stale$it")) }
                     signal.cancel()
                 })
             }.exceptionOrNull()
             check(failure is OperationCanceledException && library.search("old",false,0).size==1)
             check(library.scanCheckpoint("tree")?.files == 512)
             library.scan("tree",CancellationSignal(),{},walk = { _,emit -> repeat(10000) { emit(Entry("tree/$it")) } })
-            check(library.scanCheckpoint("tree") == null)
+            check(library.scanCheckpoint("tree") == null && library.search("stale",false,0).isEmpty())
             check(library.search("",false,10000).size==1 && library.search("old",false,0).isEmpty())
             library.setFolder("tree",setOf("资料"))
             check(library.search("",false,0,"未贴标").single().path=="other/keep")
