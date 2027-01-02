@@ -39,20 +39,26 @@ data class FileScope(val query: String="",val starred: Boolean=false,val filter:
                      val label: String?=null,val directory: String="",val period: TagPeriod?=null,
                      val untagged: Boolean=false)
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 5) {
+data class ScanCheckpoint(val source: String, val files: Int, val updated: Long)
+
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 6) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
-        onUpgrade(db,1,5)
+        onUpgrade(db,1,6)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
         if (old<3) db.execSQL("CREATE TABLE revisions(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
         if (old<4) db.execSQL("CREATE TABLE conflicts(id INTEGER PRIMARY KEY,path TEXT,note TEXT)")
         if (old<5) db.execSQL("CREATE TABLE config_folders(path TEXT NOT NULL,tag TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(path,tag))")
+        if (old<6) {
+            db.execSQL("CREATE TABLE scan_stage(path TEXT PRIMARY KEY,uri TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE scan_checkpoint(source TEXT PRIMARY KEY,files INTEGER NOT NULL,updated INTEGER NOT NULL)")
+        }
     }
 
     fun setFolder(directory: String, tags: Set<String>) = transaction { db ->
@@ -123,18 +129,37 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
     fun reuse(path: String) = transaction { db ->
         require(valid(path))
         val bounds=arrayOf("$path/","${path}0")
-        db.execSQL("INSERT INTO scanned SELECT * FROM files WHERE path>=? AND path<?",bounds)
+        db.execSQL("INSERT OR REPLACE INTO scan_stage SELECT * FROM files WHERE path>=? AND path<?",bounds)
         db.execSQL("INSERT INTO updated SELECT * FROM revisions WHERE path=? OR (path>=? AND path<?)",arrayOf(path,*bounds))
     }
 
-    fun scan(subtree: String?, signal: CancellationSignal, progress: (String)->Unit, walk: ((Entry)->Unit)->Unit) {
+    fun scanCheckpoint(source: String?=null): ScanCheckpoint? {
+        val sql=if (source==null) "SELECT source,files,updated FROM scan_checkpoint ORDER BY updated DESC LIMIT 1"
+                 else "SELECT source,files,updated FROM scan_checkpoint WHERE source=?"
+        val args=source?.let { arrayOf(it) }
+        return readableDatabase.rawQuery(sql,args).use { rows ->
+            if (!rows.moveToFirst()) null else ScanCheckpoint(rows.getString(0),rows.getInt(1),rows.getLong(2))
+        }
+    }
+
+    private fun saveScanCheckpoint(source: String, files: Int) {
+        writableDatabase.execSQL("INSERT OR REPLACE INTO scan_checkpoint VALUES(?,?,?)",
+            arrayOf(source,files,System.currentTimeMillis()))
+    }
+
+    fun scan(subtree: String?, signal: CancellationSignal, progress: (String)->Unit,
+             walk: ((Entry)->Unit)->Unit, source: String = subtree ?: account) {
         val db=writableDatabase
         val batch=ArrayList<Entry>(256)
-        var count=0
-        db.execSQL("CREATE TEMP TABLE scanned(path TEXT PRIMARY KEY,uri TEXT)")
+        val checkpoint=scanCheckpoint(source)
+        var count=checkpoint?.files ?: 0
+        if (checkpoint==null) transaction {
+            db.execSQL("DELETE FROM scan_stage")
+            db.execSQL("INSERT OR REPLACE INTO scan_checkpoint VALUES(?,?,?)",arrayOf(source,0,System.currentTimeMillis()))
+        } else progress("恢复暂存进度 · 已保存 ${checkpoint.files} 个文件")
         try {
             db.execSQL("CREATE TEMP TABLE updated(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
-            db.compileStatement("INSERT OR REPLACE INTO scanned VALUES(?,?)").use { insert ->
+            db.compileStatement("INSERT OR REPLACE INTO scan_stage VALUES(?,?)").use { insert ->
                 fun flushBatch() {
                     transaction {
                         for (entry in batch) {
@@ -144,6 +169,7 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
                             insert.executeInsert()
                         }
                     }
+                    saveScanCheckpoint(source,count)
                     batch.clear()
                 }
                 walk { entry ->
@@ -158,18 +184,19 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
             progress("更新索引 · $count 个文件")
             transaction {
                 signal.throwIfCanceled()
-                val obsolete="NOT EXISTS(SELECT 1 FROM scanned s WHERE s.path=files.path)"
+                val obsolete="NOT EXISTS(SELECT 1 FROM scan_stage s WHERE s.path=files.path)"
                 if (subtree==null) db.execSQL("DELETE FROM files WHERE $obsolete")
                 else db.execSQL("DELETE FROM files WHERE path>=? AND path<? AND $obsolete",arrayOf("$subtree/","${subtree}0"))
-                db.execSQL("""INSERT OR REPLACE INTO files SELECT s.path,s.uri FROM scanned s
+                db.execSQL("""INSERT OR REPLACE INTO files SELECT s.path,s.uri FROM scan_stage s
                     LEFT JOIN files f ON f.path=s.path WHERE f.uri IS NOT s.uri""")
                 db.execSQL("DELETE FROM revisions")
                 db.execSQL("INSERT INTO revisions SELECT * FROM updated")
                 signal.throwIfCanceled()
+                db.execSQL("DELETE FROM scan_stage")
+                db.execSQL("DELETE FROM scan_checkpoint WHERE source=?",arrayOf(source))
             }
         } finally {
             db.execSQL("DROP TABLE IF EXISTS temp.updated")
-            db.execSQL("DROP TABLE IF EXISTS temp.scanned")
         }
     }
 

@@ -87,9 +87,9 @@ class Documents(private val context: Context) {
         val visited = mutableSetOf<String>()
         val configs=mutableListOf<FolderConfig>()
         val warnings=mutableListOf<String>()
-        library.scan(key,signal,progress) { emit ->
+        library.scan(key,signal,progress, { emit ->
             walk(tree,columns,queue,visited,signal,progress,emit,configs,warnings)
-        }
+        }, tree.toString())
         library.syncFolderConfigs(configs,warnings,key)
     }
 

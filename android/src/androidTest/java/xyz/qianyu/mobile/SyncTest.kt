@@ -586,7 +586,9 @@ class SyncTest {
                 }
             }.exceptionOrNull()
             check(failure is OperationCanceledException && library.search("old",false,0).size==1)
+            check(library.scanCheckpoint("tree")?.files == 512)
             library.scan("tree",CancellationSignal(),{}) { emit -> repeat(10000) { emit(Entry("tree/$it")) } }
+            check(library.scanCheckpoint("tree") == null)
             check(library.search("",false,10000).size==1 && library.search("old",false,0).isEmpty())
             library.setFolder("tree",setOf("资料"))
             check(library.search("",false,0,"未贴标").single().path=="other/keep")

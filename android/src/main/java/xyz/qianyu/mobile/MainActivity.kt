@@ -323,7 +323,10 @@ class MainActivity : Activity() {
         val incoming = if (state==null) runCatching { sharedFiles(intent) }.getOrDefault(emptyList()) else emptyList()
         if (ScanService.current!=null) {
             if (incoming.isNotEmpty()) message("请在扫描完成后重新分享")
-        } else if (incoming.isEmpty()) refresh() else {
+        } else if (incoming.isEmpty()) {
+            refresh()
+            if (account=="local") resumeSavedScan()
+        } else {
             AlertDialog.Builder(this).setTitle("导入 ${incoming.size} 个文件？")
                 .setMessage("副本保存在本机分享收件箱，不上传到 Nextcloud。")
                 .setPositiveButton("导入") { _,_ ->
@@ -356,13 +359,27 @@ class MainActivity : Activity() {
     private fun taskCenter() {
         val last=prefs.getLong("success.$account",0)
         val time=if (last==0L) "暂无" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last))
-        val state=if (scanning) status.text.toString() else "当前没有运行中的扫描"
+        val saved=runCatching { Library(applicationContext,account).use { it.scanCheckpoint() } }.getOrNull()
+        val state=if (scanning) status.text.toString() else if (saved!=null)
+            "上次扫描已暂存 ${saved.files} 个文件，等待继续" else "当前没有运行中的扫描"
         AlertDialog.Builder(this).setTitle("任务")
             .setMessage("当前状态 · $state\n最近成功扫描 · $time\n后台扫描由系统在充电且空闲时运行。")
             .setPositiveButton("关闭",null)
             .setNeutralButton(if (scanning) "取消扫描" else "打开设置") { _,_ ->
                 if (scanning) ScanService.cancel() else settings()
             }.show()
+    }
+
+    private fun resumeSavedScan() {
+        worker.execute {
+            val saved=runCatching { Library(applicationContext,"local").use { it.scanCheckpoint() } }.getOrNull()
+            if (saved!=null && saved.source.startsWith("content://")) runOnUiThread {
+                if (!isDestroyed && !isFinishing && !scanning) {
+                    message("发现上次中断的扫描，已保存 ${saved.files} 个文件，继续扫描")
+                    scan(ScanTask(tree=Uri.parse(saved.source)))
+                }
+            }
+        }
     }
 
     private fun pick() {

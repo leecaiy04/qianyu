@@ -184,7 +184,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
         folders.add(root)
         var visited=0
         var reused=0
-        library.scan(null,signal,progress) { emit ->
+        library.scan(null,signal,progress, { emit ->
             while (folders.isNotEmpty()) {
                 signal.throwIfCanceled()
                 val current = folders.removeFirst()
@@ -205,7 +205,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
                 visited++
                 progress("已读 $visited 个目录 · 复用 $reused 个分支")
             }
-        }
+        }, account)
     }
 
     fun sync(library: Library, create: Boolean, signal: CancellationSignal, force: Boolean=false, progress: (String)->Unit) {
