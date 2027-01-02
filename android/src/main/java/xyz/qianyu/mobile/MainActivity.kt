@@ -325,7 +325,7 @@ class MainActivity : Activity() {
             if (incoming.isNotEmpty()) message("请在扫描完成后重新分享")
         } else if (incoming.isEmpty()) {
             refresh()
-            if (account=="local") resumeSavedScan()
+            if (state==null) taskCenter(true)
         } else {
             AlertDialog.Builder(this).setTitle("导入 ${incoming.size} 个文件？")
                 .setMessage("副本保存在本机分享收件箱，不上传到 Nextcloud。")
@@ -356,28 +356,53 @@ class MainActivity : Activity() {
         (list.adapter as? BaseAdapter)?.notifyDataSetChanged()
     }
 
-    private fun taskCenter() {
-        val last=prefs.getLong("success.$account",0)
-        val time=if (last==0L) "暂无" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last))
-        val saved=runCatching { Library(applicationContext,account).use { it.scanCheckpoint() } }.getOrNull()
-        val state=if (scanning) status.text.toString() else if (saved!=null)
-            "上次扫描已暂存 ${saved.files} 个文件，等待继续" else "当前没有运行中的扫描"
-        AlertDialog.Builder(this).setTitle("任务")
-            .setMessage("当前状态 · $state\n最近成功扫描 · $time\n后台扫描由系统在充电且空闲时运行。")
-            .setPositiveButton("关闭",null)
-            .setNeutralButton(if (scanning) "取消扫描" else "打开设置") { _,_ ->
-                if (scanning) ScanService.cancel() else settings()
-            }.show()
-    }
-
-    private fun resumeSavedScan() {
+    private fun taskCenter(onlyPending: Boolean=false) {
+        val selected=account
         worker.execute {
-            val saved=runCatching { Library(applicationContext,"local").use { it.scanCheckpoint() } }.getOrNull()
-            if (saved!=null && saved.source.startsWith("content://")) runOnUiThread {
-                if (!isDestroyed && !isFinishing && !scanning) {
-                    message("发现上次中断的扫描，已保存 ${saved.files} 个文件，继续扫描")
-                    scan(ScanTask(tree=Uri.parse(saved.source)))
+            val saved=runCatching { Library(applicationContext,selected).use { it.scanCheckpoint() } }.getOrNull()
+            val pending=prefs.getBoolean("pending.$selected",false)
+            val client=if (selected!="local" && prefs.getString("autoAccount",null)==selected)
+                runCatching { SyncCredentials.load(applicationContext) }.getOrNull()?.takeIf { it.account==selected }
+                else null
+            runOnUiThread {
+                if (isDestroyed || isFinishing || selected!=account) return@runOnUiThread
+                val resume=!scanning && (saved!=null || pending)
+                if (onlyPending && !resume) return@runOnUiThread
+                val last=prefs.getLong("success.$account",0)
+                val time=if (last==0L) "暂无" else java.text.DateFormat.getDateTimeInstance().format(java.util.Date(last))
+                val state=when {
+                    scanning -> status.text.toString()
+                    saved!=null -> "已暂存 ${saved.files} 个文件，当前未完成的目录将重新读取"
+                    pending -> "Nextcloud 同步尚未完成"
+                    else -> "当前没有运行中的扫描"
                 }
+                val box=AlertDialog.Builder(this).setTitle(if (resume) "发现未完成的任务" else "任务")
+                    .setMessage("$state\n最近成功扫描 · $time")
+                    .setNegativeButton("关闭",null)
+                if (resume) {
+                    val session=cloud?.takeIf { it.account==selected } ?: client
+                    box.setPositiveButton(if (selected!="local" && session==null) "重新连接" else "继续") { _,_ ->
+                        if (selected!=account || scanning) return@setPositiveButton
+                        when {
+                            selected=="local" -> scan(ScanTask(tree=Uri.parse(checkNotNull(saved).source)))
+                            session!=null -> scan(ScanTask(cloud=session,create=session.journal==defaultJournal(session.root),
+                                force=prefs.getBoolean("force.$selected",false)))
+                            else -> connect()
+                        }
+                    }
+                    box.setNeutralButton("放弃进度") { _,_ ->
+                        worker.execute {
+                            if (scanLock.tryLock()) try {
+                                Library(applicationContext,selected).use { it.discardScan(saved?.source ?: selected) }
+                                prefs.edit().remove("pending.$selected").remove("force.$selected").apply()
+                            } finally { scanLock.unlock() }
+                            else runOnUiThread { message("扫描正在运行") }
+                        }
+                    }
+                } else box.setNeutralButton(if (scanning) "取消扫描" else "打开设置") { _,_ ->
+                    if (scanning) ScanService.cancel() else settings()
+                }
+                box.show()
             }
         }
     }
@@ -1376,7 +1401,7 @@ class MainActivity : Activity() {
             account=client.account
             page=0
             filter=""; label=null
-            synchronize(journal==defaultJournal(client.root))
+            synchronize(journal==defaultJournal(client.root),prefs.getBoolean("force.$account",false))
         }
     }
 

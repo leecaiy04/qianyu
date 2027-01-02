@@ -13,7 +13,6 @@ import android.provider.DocumentsContract.Document
 import android.provider.OpenableColumns
 import androidx.core.content.FileProvider
 import java.io.File
-import java.util.ArrayDeque
 import java.util.UUID
 import org.json.JSONArray
 import org.json.JSONObject
@@ -82,25 +81,16 @@ class Documents(private val context: Context) {
             if (it.moveToFirst()) it.getString(0) else null
         } ?: "本机目录"
         val columns = arrayOf(Document.COLUMN_DOCUMENT_ID,Document.COLUMN_DISPLAY_NAME,Document.COLUMN_MIME_TYPE)
-        val queue = ArrayDeque<Pair<String,String>>()
-        queue.add(root to "$key/$title")
-        val visited = mutableSetOf<String>()
         val configs=mutableListOf<FolderConfig>()
         val warnings=mutableListOf<String>()
-        library.scan(key,signal,progress, { emit ->
-            walk(tree,columns,queue,visited,signal,progress,emit,configs,warnings)
-        }, tree.toString())
-        library.syncFolderConfigs(configs,warnings,key)
-    }
-
-    private fun walk(tree: Uri, columns: Array<String>, queue: ArrayDeque<Pair<String,String>>,
-                     visited: MutableSet<String>, signal: CancellationSignal, progress: (String)->Unit, emit: (Entry)->Unit,
-                     configs: MutableList<FolderConfig>, warnings: MutableList<String>) {
-        while (queue.isNotEmpty()) {
-            signal.throwIfCanceled()
-            val (id,parent) = queue.removeFirst()
-            if (!visited.add(id)) continue
-            if (visited.size==1 || visited.size%32==0) progress("扫描第 ${visited.size} 个目录 · ${parent.substringAfterLast('/')}")
+        library.scan(key,signal,progress,tree.toString(),root,"$key/$title",configure={
+            library.scanConfigs(tree.toString()) { folder,parent ->
+                signal.throwIfCanceled()
+                readFolderConfig(tree,folder,parent,configs,warnings)
+            }
+        }) { dir,emit ->
+            val parent=dir.path
+            val id=dir.id
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree,id)
             checkNotNull(resolver.query(children,columns,null,null,null,signal)).use { rows ->
                 while (rows.moveToNext()) {
@@ -111,16 +101,17 @@ class Documents(private val context: Context) {
                     if (!valid(name) || '/' in name) continue
                     val path = "$parent/$name"
                     if (name==".qianyu" && rows.getString(2)==Document.MIME_TYPE_DIR) {
-                        readFolderConfig(tree,child,parent,configs,warnings)
+                        dir.config=child
                         continue
                     }
                     if (name.startsWith('.')) continue
-                    if (rows.getString(2)==Document.MIME_TYPE_DIR) queue.add(child to path)
+                    if (rows.getString(2)==Document.MIME_TYPE_DIR) dir.children.add(child to path)
                     else emit(Entry(path,DocumentsContract.buildDocumentUriUsingTree(tree,child).toString()))
                 }
                 check(!rows.extras.getBoolean(DocumentsContract.EXTRA_LOADING)) { "目录尚在加载，请稍后刷新" }
             }
         }
+        library.syncFolderConfigs(configs,warnings,key)
     }
 
     private fun readFolderConfig(tree: Uri, folder: String, directory: String,

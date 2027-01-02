@@ -506,8 +506,12 @@ class SyncTest {
         check(refresh()==listOf("v1.txt","same.txt"))
         check(refresh()==listOf("v1.txt","same.txt") && drive.reads==listOf("journal/"))
         drive.revision="2"
+        drive.reads.clear()
+        drive.beforeRead={ if (drive.reads.size>=2) error("断网") }
+        check(runCatching { refresh() }.isFailure)
+        drive.beforeRead={}
         check(refresh()==listOf("v2.txt","same.txt"))
-        check(drive.reads==listOf("journal/","docs/","docs/change/"))
+        check(drive.reads==listOf("journal/","docs/change/"))
         refresh(true)
         check("docs/keep/" in drive.reads)
         drive.revision=""
@@ -580,14 +584,14 @@ class SyncTest {
             library.index(sequenceOf(Entry("other/keep"),Entry("tree/old")),true)
             val signal=CancellationSignal()
             val failure=runCatching {
-                library.scan("tree",signal,{},walk = { emit ->
+                library.scan("tree",signal,{},walk = { _,emit ->
                     repeat(513) { emit(Entry("tree/$it")) }
                     signal.cancel()
                 })
             }.exceptionOrNull()
             check(failure is OperationCanceledException && library.search("old",false,0).size==1)
             check(library.scanCheckpoint("tree")?.files == 512)
-            library.scan("tree",CancellationSignal(),{},walk = { emit -> repeat(10000) { emit(Entry("tree/$it")) } })
+            library.scan("tree",CancellationSignal(),{},walk = { _,emit -> repeat(10000) { emit(Entry("tree/$it")) } })
             check(library.scanCheckpoint("tree") == null)
             check(library.search("",false,10000).size==1 && library.search("old",false,0).isEmpty())
             library.setFolder("tree",setOf("资料"))

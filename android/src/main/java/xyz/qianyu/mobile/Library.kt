@@ -41,23 +41,30 @@ data class FileScope(val query: String="",val starred: Boolean=false,val filter:
 
 data class ScanCheckpoint(val source: String, val files: Int, val updated: Long)
 
-class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 6) {
+class Library(context: Context, val account: String) : SQLiteOpenHelper(context, "$account.db", null, 7) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE files(path TEXT PRIMARY KEY, uri TEXT)")
         db.execSQL("CREATE TABLE state(path TEXT,kind TEXT,tag TEXT,value TEXT,stamp TEXT,PRIMARY KEY(path,kind,tag))")
         db.execSQL("CREATE TABLE log(name TEXT PRIMARY KEY,body BLOB)")
         db.execSQL("CREATE TABLE device(id TEXT)")
         db.execSQL("INSERT INTO device VALUES(?)", arrayOf(UUID.randomUUID().toString().replace("-","")))
-        onUpgrade(db,1,6)
+        onUpgrade(db,1,7)
     }
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old<2) db.execSQL("CREATE TABLE folders(prefix TEXT,tag TEXT,PRIMARY KEY(prefix,tag))")
         if (old<3) db.execSQL("CREATE TABLE revisions(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
         if (old<4) db.execSQL("CREATE TABLE conflicts(id INTEGER PRIMARY KEY,path TEXT,note TEXT)")
         if (old<5) db.execSQL("CREATE TABLE config_folders(path TEXT NOT NULL,tag TEXT NOT NULL,source TEXT NOT NULL,PRIMARY KEY(path,tag))")
-        if (old<6) {
-            db.execSQL("CREATE TABLE scan_stage(path TEXT PRIMARY KEY,uri TEXT NOT NULL)")
-            db.execSQL("CREATE TABLE scan_checkpoint(source TEXT PRIMARY KEY,files INTEGER NOT NULL,updated INTEGER NOT NULL)")
+        if (old==6) {
+            db.execSQL("DROP TABLE scan_stage")
+            db.execSQL("DROP TABLE scan_checkpoint")
+        }
+        if (old<7) {
+            db.execSQL("CREATE TABLE scan_stage(source TEXT,path TEXT,uri TEXT,PRIMARY KEY(source,path))")
+            db.execSQL("CREATE TABLE scan_checkpoint(source TEXT PRIMARY KEY,files INTEGER,updated INTEGER,version TEXT,boundary INTEGER)")
+            db.execSQL("CREATE TABLE scan_dirs(source TEXT,id TEXT,path TEXT,done INTEGER DEFAULT 0,config TEXT,PRIMARY KEY(source,id))")
+            db.execSQL("CREATE INDEX queue ON scan_dirs(source,done)")
+            db.execSQL("CREATE TABLE scan_versions(source TEXT,path TEXT,etag TEXT,PRIMARY KEY(source,path))")
         }
     }
 
@@ -122,17 +129,6 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
     fun unchanged(path: String, etag: String) = etag.isNotBlank() &&
         scalar("SELECT etag FROM revisions WHERE path=?",path)==etag
 
-    fun remember(path: String, etag: String) {
-        if (etag.isNotBlank()) writableDatabase.execSQL("INSERT INTO updated VALUES(?,?)",arrayOf(path,etag))
-    }
-
-    fun reuse(path: String) = transaction { db ->
-        require(valid(path))
-        val bounds=arrayOf("$path/","${path}0")
-        db.execSQL("INSERT OR REPLACE INTO scan_stage SELECT * FROM files WHERE path>=? AND path<?",bounds)
-        db.execSQL("INSERT INTO updated SELECT * FROM revisions WHERE path=? OR (path>=? AND path<?)",arrayOf(path,*bounds))
-    }
-
     fun scanCheckpoint(source: String?=null): ScanCheckpoint? {
         val sql=if (source==null) "SELECT source,files,updated FROM scan_checkpoint ORDER BY updated DESC LIMIT 1"
                  else "SELECT source,files,updated FROM scan_checkpoint WHERE source=?"
@@ -142,61 +138,100 @@ class Library(context: Context, val account: String) : SQLiteOpenHelper(context,
         }
     }
 
-    private fun saveScanCheckpoint(source: String, files: Int) {
-        writableDatabase.execSQL("INSERT OR REPLACE INTO scan_checkpoint VALUES(?,?,?)",
-            arrayOf(source,files,System.currentTimeMillis()))
+    fun discardScan(source: String) = transaction { db ->
+        for (table in listOf("scan_stage","scan_dirs","scan_versions","scan_checkpoint"))
+            db.delete(table,"source=?",arrayOf(source))
+    }
+
+    class Directory(val id: String,val path: String) {
+        val children=mutableListOf<Pair<String,String>>()
+        val reuse=mutableListOf<String>()
+        var config: String?=null
+        var etag=""
     }
 
     fun scan(subtree: String?, signal: CancellationSignal, progress: (String)->Unit,
-             walk: ((Entry)->Unit)->Unit, source: String = subtree ?: account) {
+             source: String=subtree ?: account, root: String=source, title: String=root,
+             version: String=title, configure: ()->Unit={},
+             walk: (Directory,(Entry)->Unit)->Unit) {
         val db=writableDatabase
+        val args=arrayOf(source)
         val batch=ArrayList<Entry>(256)
-        val checkpoint=scanCheckpoint(source)
-        var count=checkpoint?.files ?: 0
-        if (checkpoint==null) transaction {
-            db.execSQL("DELETE FROM scan_stage")
-            db.execSQL("INSERT OR REPLACE INTO scan_checkpoint VALUES(?,?,?)",arrayOf(source,0,System.currentTimeMillis()))
-        } else progress("恢复暂存进度 · 已保存 ${checkpoint.files} 个文件")
-        try {
-            db.execSQL("CREATE TEMP TABLE updated(path TEXT PRIMARY KEY,etag TEXT NOT NULL)")
-            db.compileStatement("INSERT OR REPLACE INTO scan_stage VALUES(?,?)").use { insert ->
-                fun flushBatch() {
-                    transaction {
-                        for (entry in batch) {
-                            signal.throwIfCanceled()
-                            insert.bindString(1,entry.path)
-                            insert.bindString(2,entry.uri)
-                            insert.executeInsert()
-                        }
-                    }
-                    saveScanCheckpoint(source,count)
-                    batch.clear()
+        transaction {
+            if (version.isEmpty() || scalar("SELECT version FROM scan_checkpoint WHERE source=?",source)!=version) {
+                discardScan(source)
+                db.execSQL("INSERT INTO scan_checkpoint VALUES(?,0,?,?,0)",arrayOf<Any>(source,System.currentTimeMillis(),version))
+                db.execSQL("INSERT INTO scan_dirs(source,id,path) VALUES(?,?,?)",arrayOf(source,root,title))
+            } else {
+                // Only the last unfinished directory can have uncommitted batches.
+                db.execSQL("DELETE FROM scan_stage WHERE source=? AND rowid>(SELECT boundary FROM scan_checkpoint WHERE source=?)",arrayOf(source,source))
+                db.execSQL("UPDATE scan_checkpoint SET files=(SELECT count(*) FROM scan_stage WHERE source=?) WHERE source=?",arrayOf(source,source))
+                progress("继续扫描 · 已完成 ${scanCheckpoint(source)?.files} 个文件")
+            }
+        }
+        var count=checkNotNull(scanCheckpoint(source)).files
+        db.compileStatement("INSERT OR REPLACE INTO scan_stage VALUES(?,?,?)").use { insert ->
+            fun flush() {
+                for (entry in batch) {
+                    signal.throwIfCanceled()
+                    insert.bindString(1,source)
+                    insert.bindString(2,entry.path)
+                    insert.bindString(3,entry.uri)
+                    insert.executeInsert()
                 }
-                walk { entry ->
+                db.execSQL("UPDATE scan_checkpoint SET files=?,updated=? WHERE source=?",arrayOf<Any>(count,System.currentTimeMillis(),source))
+                batch.clear()
+            }
+            while (true) {
+                signal.throwIfCanceled()
+                val dir=db.rawQuery("SELECT id,path FROM scan_dirs WHERE source=? AND done=0 ORDER BY rowid LIMIT 1",args).use {
+                    if (it.moveToFirst()) Directory(it.getString(0),it.getString(1)) else null
+                } ?: break
+                progress("已扫描 $count 个文件 · ${dir.path.substringAfterLast('/')}")
+                walk(dir) { entry ->
                     signal.throwIfCanceled()
                     batch.add(entry)
                     count++
-                    if (batch.size==256) flushBatch()
-                    if (count==1 || count%64==0) progress("扫描中 · $count 个文件")
+                    if (batch.size==256) transaction { flush() }
+                    if (count%64==0) progress("扫描中 · $count 个文件")
                 }
-                if (batch.isNotEmpty()) flushBatch()
-            }
-            progress("更新索引 · $count 个文件")
-            transaction {
                 signal.throwIfCanceled()
-                val obsolete="NOT EXISTS(SELECT 1 FROM scan_stage s WHERE s.path=files.path)"
-                if (subtree==null) db.execSQL("DELETE FROM files WHERE $obsolete")
-                else db.execSQL("DELETE FROM files WHERE path>=? AND path<? AND $obsolete",arrayOf("$subtree/","${subtree}0"))
-                db.execSQL("""INSERT OR REPLACE INTO files SELECT s.path,s.uri FROM scan_stage s
-                    LEFT JOIN files f ON f.path=s.path WHERE f.uri IS NOT s.uri""")
-                db.execSQL("DELETE FROM revisions")
-                db.execSQL("INSERT INTO revisions SELECT * FROM updated")
-                signal.throwIfCanceled()
-                db.execSQL("DELETE FROM scan_stage")
-                db.execSQL("DELETE FROM scan_checkpoint WHERE source=?",arrayOf(source))
+                transaction {
+                    for ((id,path) in dir.children)
+                        db.execSQL("INSERT OR IGNORE INTO scan_dirs(source,id,path) VALUES(?,?,?)",arrayOf(source,id,path))
+                    if (dir.etag.isNotBlank())
+                        db.execSQL("INSERT INTO scan_versions VALUES(?,?,?)",arrayOf(source,dir.path,dir.etag))
+                    for (path in dir.reuse) {
+                        val bounds=arrayOf("$path/","${path}0")
+                        db.execSQL("INSERT INTO scan_stage SELECT ?,path,uri FROM files WHERE path>=? AND path<?",arrayOf(source,*bounds))
+                        count+=scalar("SELECT changes()")!!.toInt()
+                        db.execSQL("INSERT INTO scan_versions SELECT ?,path,etag FROM revisions WHERE path=? OR (path>=? AND path<?)",arrayOf(source,path,*bounds))
+                    }
+                    flush()
+                    db.execSQL("UPDATE scan_dirs SET done=1,config=? WHERE source=? AND id=?",arrayOf(dir.config,source,dir.id))
+                    db.execSQL("UPDATE scan_checkpoint SET boundary=coalesce((SELECT max(rowid) FROM scan_stage),0) WHERE source=?",args)
+                }
             }
-        } finally {
-            db.execSQL("DROP TABLE IF EXISTS temp.updated")
+        }
+        configure()
+        progress("更新索引 · $count 个文件")
+        transaction {
+            signal.throwIfCanceled()
+            val obsolete="NOT EXISTS(SELECT 1 FROM scan_stage s WHERE s.source=? AND s.path=files.path)"
+            if (subtree==null) db.execSQL("DELETE FROM files WHERE $obsolete",args)
+            else db.execSQL("DELETE FROM files WHERE path>=? AND path<? AND $obsolete",arrayOf("$subtree/","${subtree}0",source))
+            db.execSQL("""INSERT OR REPLACE INTO files SELECT s.path,s.uri FROM scan_stage s
+                LEFT JOIN files f ON f.path=s.path WHERE s.source=? AND f.uri IS NOT s.uri""",args)
+            db.execSQL("DELETE FROM revisions")
+            db.execSQL("INSERT INTO revisions SELECT path,etag FROM scan_versions WHERE source=?",args)
+            signal.throwIfCanceled()
+            discardScan(source)
+        }
+    }
+
+    fun scanConfigs(source: String, read: (String,String)->Unit) {
+        readableDatabase.rawQuery("SELECT config,path FROM scan_dirs WHERE source=? AND config IS NOT NULL",arrayOf(source)).use {
+            while (it.moveToNext()) read(it.getString(0),it.getString(1))
         }
     }
 

@@ -12,7 +12,6 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.ResponseBody
 import org.xmlpull.v1.XmlPullParser
 import java.io.OutputStream
-import java.util.ArrayDeque
 
 fun defaultJournal(root: String)="$root/.qianyu/sync"
 
@@ -177,35 +176,26 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
 
     private fun updateFiles(library: Library, signal: CancellationSignal, progress: (String)->Unit, revision: String, force: Boolean) {
         if (!force && library.unchanged("",revision)) {
+            library.discardScan(account)
             progress("资料未变，沿用本机索引")
             return
         }
-        val folders = ArrayDeque<String>()
-        folders.add(root)
-        var visited=0
-        var reused=0
-        library.scan(null,signal,progress, { emit ->
-            while (folders.isNotEmpty()) {
+        val version=if (revision.isBlank()) "" else "$force:$revision"
+        library.scan(null,signal,progress,root=root,title="",version=version) { dir,emit ->
+            val revisions=mutableMapOf<String,String>()
+            val children=list(dir.id,1,revisions)
+            dir.etag=revisions[""].orEmpty()
+            for ((name,folder) in children) {
                 signal.throwIfCanceled()
-                val current = folders.removeFirst()
-                val revisions=mutableMapOf<String,String>()
-                val children=list(current,1,revisions)
-                library.remember(if (current==root) "" else current.removePrefix("$root/"),revisions[""].orEmpty())
-                for ((name,folder) in children) {
-                    signal.throwIfCanceled()
-                    if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
-                    val path = "$current/$name"
-                    val relative=path.removePrefix("$root/")
-                    if (!folder) emit(Entry(relative))
-                    else if (!force && library.unchanged(relative,revisions[name].orEmpty())) {
-                        library.reuse(relative)
-                        reused++
-                    } else folders.add(path)
-                }
-                visited++
-                progress("已读 $visited 个目录 · 复用 $reused 个分支")
+                if (name.startsWith('.') || name.startsWith("~\$") || name=="\$\$TGL.DATA") continue
+                val path="${dir.id}/$name"
+                val relative=path.removePrefix("$root/")
+                if (!folder) emit(Entry(relative))
+                else if (!force && library.unchanged(relative,revisions[name].orEmpty()))
+                    dir.reuse.add(relative)
+                else dir.children.add(path to relative)
             }
-        }, account)
+        }
     }
 
     fun sync(library: Library, create: Boolean, signal: CancellationSignal, force: Boolean=false, progress: (String)->Unit) {
@@ -219,6 +209,7 @@ class Cloud(val site: String, val user: String, val root: String, val journal: S
                 error("404：找不到资料目录「$root」。请点修改设置，再点浏览资料目录，从网盘中选择已有文件夹。")
             }
             signal.throwIfCanceled()
+            progress("检查同步目录")
             val remote=journalFiles(create && !library.hasSynced(),signal)
             val names=remote.filter { !it.value && batchName.matches(it.key) }.keys.sorted()
             check(names.isNotEmpty() || remote.isEmpty()) { "同步目录中有其他文件，请选择专用的空目录" }

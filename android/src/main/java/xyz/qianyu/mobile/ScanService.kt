@@ -28,17 +28,19 @@ class ScanTask(val cloud: Cloud?=null, val tree: Uri?=null, val create: Boolean=
         val prefs=context.getSharedPreferences("qianyu",Context.MODE_PRIVATE)
         Library(context,account).use { library ->
             if (cloud!=null) {
-                cloud.sync(library,create,signal,force,report)
-                rememberJournal(prefs,cloud).putString("cloud",account).putString("active",account)
+                rememberJournal(prefs,cloud).putString("active",account).putBoolean("pending.$account",true)
+                    .putBoolean("force.$account",force)
                     .putString("site",cloud.site).putString("user",cloud.user).putString("root",cloud.root)
-                    .putString("journal",cloud.journal).apply()
+                    .putString("journal",cloud.journal).commit()
+                cloud.sync(library,create,signal,force,report)
+                prefs.edit().putString("cloud",account).remove("pending.$account").remove("force.$account").apply()
             } else {
                 val documents=Documents(context)
                 val trees=prefs.getStringSet("trees",emptySet()).orEmpty()
                 if (tree!=null) {
                     context.contentResolver.takePersistableUriPermission(tree,Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    prefs.edit().putStringSet("trees",trees+tree.toString()).putString("active","local").commit()
                     documents.scan(tree,library,signal,report)
-                    prefs.edit().putStringSet("trees",trees+tree.toString()).apply()
                 } else trees.forEach { documents.scan(Uri.parse(it),library,signal,report) }
             }
         }
